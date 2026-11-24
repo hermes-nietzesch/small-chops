@@ -79,9 +79,20 @@ describe('Camera: cupboard lip framing and underside awareness', () => {
     expect(clear.pos.y).toBeGreaterThan(CUPBOARD.undersideHeight);
   });
 
-  it('is wall-aware: pulls in instead of passing through walls', () => {
+  it('is wall-aware: pulls in instead of passing through walls and keeps wallMargin near Nest Pocket rear wall', () => {
     // rat against the back wall, camera looking toward +z: the camera would be behind the wall
     const s = solveCamera({ x: 22, z: 1.0 }, Math.PI / 2, CAMERA.pitchDefault);
-    expect(s.pos.z).toBeGreaterThan(0);
+    expect(s.pos.z).toBeGreaterThanOrEqual(CAMERA.wallMargin - 1e-4);
+
+    // Against the solid back wall in Nest Pocket (east of nest opening) and Bread Pocket,
+    // camera stays >= wallMargin clear of solid walls even at oblique look angles.
+    for (const yaw of [Math.PI / 2 - 0.35, Math.PI / 2, Math.PI / 2 + 0.35]) {
+      const n = solveCamera({ x: -10.8, z: 0.7 }, yaw, CAMERA.pitchDefault);
+      expect(n.pos.z).toBeGreaterThanOrEqual(CAMERA.wallMargin - 1e-4);
+    }
+    for (const yaw of [0, 0.2, Math.PI / 2, Math.PI - 0.2, Math.PI]) {
+      const b = solveCamera({ x: 13.0, z: 0.7 }, yaw, CAMERA.pitchDefault);
+      expect(b.pos.z).toBeGreaterThanOrEqual(CAMERA.wallMargin - 1e-4);
+    }
   });
 });

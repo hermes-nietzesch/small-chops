@@ -60,6 +60,31 @@ export function workerCanSee(
 }
 
 /**
+ * Generic occluded fan: rays from `origin` across [yaw - halfAngle, yaw + halfAngle], each clipped
+ * at the first blocker face. Uses exactly the same segment/rect math as `segmentBlocked`, so a point
+ * is inside the fan polygon iff it is within range/angle and has a clear segment to the origin.
+ * Returns floor-plane points [origin, p0, p1, ...].
+ */
+export function occludedFan(
+  origin: Vec2,
+  yaw: number,
+  halfAngle: number,
+  range: number,
+  blockers: readonly Rect[],
+  rays: number,
+): Vec2[] {
+  const pts: Vec2[] = [{ x: origin.x, z: origin.z }];
+  for (let i = 0; i <= rays; i++) {
+    const a = yaw - halfAngle + (2 * halfAngle * i) / rays;
+    const d = dirFromAngle(a);
+    const end = { x: origin.x + d.x * range, z: origin.z + d.z * range };
+    const t = raycastRects(origin, end, blockers);
+    pts.push({ x: origin.x + d.x * range * t, z: origin.z + d.z * range * t });
+  }
+  return pts;
+}
+
+/**
  * Visibility fan: cone rays clipped against the same blockers used by workerCanSee.
  * Returns floor-plane points [origin, p0, p1, ...] — drawn as the light pool and the debug sight overlay.
  */
@@ -69,29 +94,99 @@ export function visibilityFan(
   rays: number = VISION.fanRays,
   vision: VisionParams = VISION,
 ): Vec2[] {
-  const pts: Vec2[] = [{ ...pose.pos }];
-  for (let i = 0; i <= rays; i++) {
-    const a = pose.yaw - vision.halfAngle + (2 * vision.halfAngle * i) / rays;
-    const d = dirFromAngle(a);
-    const end = { x: pose.pos.x + d.x * vision.range, z: pose.pos.z + d.z * vision.range };
-    const t = raycastRects(pose.pos, end, blockers);
-    pts.push({ x: pose.pos.x + d.x * vision.range * t, z: pose.pos.z + d.z * vision.range * t });
-  }
-  return pts;
+  return occludedFan(pose.pos, pose.yaw, vision.halfAngle, vision.range, blockers, rays);
 }
 
-/** Exact floor-plane hit zone for boot stomp or broom swat (shared by sim, 3D telegraphs, and debug view). */
-export function pointInAttackZone(kind: AttackKind, attackPos: Vec2, attackYaw: number, point: Vec2): boolean {
+type FanCacheEntry = {
+  x: number;
+  z: number;
+  yaw: number;
+  a: number;
+  r: number;
+  rays: number;
+  blockers: readonly Rect[];
+  pts: Vec2[];
+};
+
+function makeFanCache() {
+  let entry: FanCacheEntry | null = null;
+  return (origin: Vec2, yaw: number, halfAngle: number, range: number, blockers: readonly Rect[], rays: number): Vec2[] => {
+    const e = entry;
+    if (
+      e &&
+      e.x === origin.x &&
+      e.z === origin.z &&
+      e.yaw === yaw &&
+      e.a === halfAngle &&
+      e.r === range &&
+      e.rays === rays &&
+      e.blockers === blockers
+    ) {
+      return e.pts;
+    }
+    const pts = occludedFan(origin, yaw, halfAngle, range, blockers, rays);
+    entry = { x: origin.x, z: origin.z, yaw, a: halfAngle, r: range, rays, blockers, pts };
+    return pts;
+  };
+}
+
+const visibilityFanMemo = makeFanCache();
+const attackFanMemo = makeFanCache();
+
+/**
+ * Memoised visibility fan: the light pool and the debug overlay share one result per frame,
+ * recomputed only when the worker's pos / yaw / vision parameters change. Treat the result as read-only.
+ */
+export function cachedVisibilityFan(
+  pose: { pos: Vec2; yaw: number },
+  blockers: readonly Rect[],
+  rays: number = VISION.fanRays,
+  vision: VisionParams = VISION,
+): readonly Vec2[] {
+  return visibilityFanMemo(pose.pos, pose.yaw, vision.halfAngle, vision.range, blockers, rays);
+}
+
+/** Broom swat floor sweep, clipped at solid faces (exactly the region where pointInAttackZone('broom') hits). */
+export function broomSweepFan(attackPos: Vec2, attackYaw: number, blockers: readonly Rect[], rays = 48): Vec2[] {
+  return occludedFan(attackPos, attackYaw, CHASE.broomHalfAngle, CHASE.broomRange, blockers, rays);
+}
+
+/** Boot stomp catch disc, clipped at solid faces (exactly the region where pointInAttackZone('stomp') hits). */
+export function stompZoneFan(attackPos: Vec2, blockers: readonly Rect[], rays = 64): Vec2[] {
+  return occludedFan(attackPos, 0, Math.PI, CHASE.stompRadius, blockers, rays);
+}
+
+/** Memoised attack-zone fan shared by the floor telegraph and the debug wireframe. Treat as read-only. */
+export function cachedAttackFan(kind: AttackKind, attackPos: Vec2, attackYaw: number, blockers: readonly Rect[], rays: number): readonly Vec2[] {
+  return kind === 'broom'
+    ? attackFanMemo(attackPos, attackYaw, CHASE.broomHalfAngle, CHASE.broomRange, blockers, rays)
+    : attackFanMemo(attackPos, 0, Math.PI, CHASE.stompRadius, blockers, rays);
+}
+
+/**
+ * Exact floor-plane hit zone for boot stomp or broom swat (shared by sim, 3D telegraphs, and debug view).
+ * When `blockers` are given, solid furniture / cupboard faces between the strike origin and the point block the hit.
+ */
+export function pointInAttackZone(
+  kind: AttackKind,
+  attackPos: Vec2,
+  attackYaw: number,
+  point: Vec2,
+  blockers?: readonly Rect[],
+): boolean {
   const dx = point.x - attackPos.x;
   const dz = point.z - attackPos.z;
   const d = Math.hypot(dx, dz);
   if (kind === 'stomp') {
-    return d <= CHASE.stompRadius;
+    if (d > CHASE.stompRadius) return false;
+  } else {
+    if (d > CHASE.broomRange) return false;
+    if (d > 1e-6) {
+      const ang = Math.abs(wrapAngle(Math.atan2(dz, dx) - attackYaw));
+      if (ang > CHASE.broomHalfAngle) return false;
+    }
   }
-  if (d > CHASE.broomRange) return false;
-  if (d < 0.75) return true;
-  const ang = Math.abs(wrapAngle(Math.atan2(dz, dx) - attackYaw));
-  return ang <= CHASE.broomHalfAngle;
+  return !blockers || !segmentBlocked(attackPos, point, blockers);
 }
 
 // ---------------------------------------------------------------------------

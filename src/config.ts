@@ -261,8 +261,17 @@ export const CHASE = {
   visionHalfAngle: (45 * Math.PI) / 180,
   /** Distance from worker center to rat at which a telegraphed attack starts. */
   strikeTriggerRange: 3.6,
-  /** Distance below which the worker prefers a direct boot stomp over a wider broom swat. */
-  stompPreferRange: 2.55,
+  /**
+   * A stomp is only launched once the worker has closed to this distance (the attack intent is
+   * chosen first; with 'stomp' intent the worker keeps closing instead of settling for the broom).
+   */
+  stompPreferRange: 2.6,
+  /** If a stomp-intent worker stays within strikeTriggerRange this long without closing (rat skirting a corner), swat instead. */
+  stompCloseTimeout: 1.2,
+  /** Rat within this distance of an enterable cover volume (pockets, nest alcove) draws the wider broom swat. */
+  nearCoverDistance: 1.25,
+  /** Max boot lunge from the worker's stance toward the rat when stomping. */
+  stompMaxLunge: 1.9,
   /** Boot stomp timings and lethal catch radius. */
   stompWindup: 0.42,
   stompStrike: 0.12,

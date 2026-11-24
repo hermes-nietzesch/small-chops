@@ -90,29 +90,28 @@ export function buildKitchen(scene: THREE.Scene): KitchenVisuals {
   tunnelFill.position.set(0, 1.2, CUPBOARD.throatCenterZ);
   scene.add(tunnelFill);
 
-  // Materials (untextured greybox palette, distinct value separation)
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x4b423a, roughness: 0.92, metalness: 0.02 });
-  const plankGrooveMat = new THREE.MeshStandardMaterial({ color: 0x2d2620, roughness: 0.98 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x5c534a, roughness: 0.9 });
-  const skirtingMat = new THREE.MeshStandardMaterial({ color: 0x3a2c22, roughness: 0.85 });
-  const nestFloorMat = new THREE.MeshStandardMaterial({ color: 0x5e4934, roughness: 0.95 });
-  const cupboardWoodMat = new THREE.MeshStandardMaterial({ color: 0x4a3424, roughness: 0.82 });
-  const cupboardUndersideMat = new THREE.MeshStandardMaterial({ color: 0x2e1f15, roughness: 0.9 });
-  const cupboardTrimMat = new THREE.MeshStandardMaterial({ color: 0x3b281b, roughness: 0.78 });
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x6b4e35, roughness: 0.88 });
-  const chestMat = new THREE.MeshStandardMaterial({ color: 0x4f3a29, roughness: 0.85 });
-  const tableMat = new THREE.MeshStandardMaterial({ color: 0x5e422c, roughness: 0.8 });
-  const counterMat = new THREE.MeshStandardMaterial({ color: 0x6b5a4b, roughness: 0.86 });
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x4f4d4b, roughness: 0.95 });
-  const emberMat = new THREE.MeshStandardMaterial({
+  // Materials (untextured greybox palette, fast Lambert shaders for smooth 1080p FPS)
+  const floorMat = new THREE.MeshLambertMaterial({ color: 0x4b423a });
+  const plankGrooveMat = new THREE.MeshLambertMaterial({ color: 0x2d2620 });
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0x5c534a });
+  const skirtingMat = new THREE.MeshLambertMaterial({ color: 0x3a2c22 });
+  const nestFloorMat = new THREE.MeshLambertMaterial({ color: 0x5e4934 });
+  const cupboardWoodMat = new THREE.MeshLambertMaterial({ color: 0x4a3424 });
+  const cupboardUndersideMat = new THREE.MeshLambertMaterial({ color: 0x2e1f15 });
+  const cupboardTrimMat = new THREE.MeshLambertMaterial({ color: 0x3b281b });
+  const crateMat = new THREE.MeshLambertMaterial({ color: 0x6b4e35 });
+  const chestMat = new THREE.MeshLambertMaterial({ color: 0x4f3a29 });
+  const tableMat = new THREE.MeshLambertMaterial({ color: 0x5e422c });
+  const counterMat = new THREE.MeshLambertMaterial({ color: 0x6b5a4b });
+  const stoneMat = new THREE.MeshLambertMaterial({ color: 0x4f4d4b });
+  const emberMat = new THREE.MeshLambertMaterial({
     color: 0xff6b2b,
     emissive: 0xd9480f,
     emissiveIntensity: 1.6,
-    roughness: 0.7,
   });
   const ironMat = new THREE.MeshStandardMaterial({ color: 0x28272a, roughness: 0.5, metalness: 0.6 });
 
-  // 1. Floor + simple plank seam strips for strong spatial motion cues at rat height.
+  // 1. Floor + instanced plank seam strips (1 draw call instead of 16) for motion cues at rat height.
   const b = ROOM.bounds;
   const floor = boxMesh(
     b.maxX - b.minX + 4,
@@ -127,9 +126,21 @@ export function buildKitchen(scene: THREE.Scene): KitchenVisuals {
   );
   group.add(floor);
 
-  for (let z = 1; z < b.maxZ; z += 2.2) {
-    group.add(boxMesh(b.maxX - b.minX, 0.015, 0.07, 0, 0.006, z, plankGrooveMat, false, true));
-  }
+  const plankZs: number[] = [];
+  for (let z = 1; z < b.maxZ; z += 2.2) plankZs.push(z);
+  const plankInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(b.maxX - b.minX, 0.015, 0.07),
+    plankGrooveMat,
+    plankZs.length,
+  );
+  plankInst.receiveShadow = true;
+  const plankMtx = new THREE.Matrix4();
+  plankZs.forEach((z, idx) => {
+    plankMtx.makeTranslation(0, 0.006, z);
+    plankInst.setMatrixAt(idx, plankMtx);
+  });
+  plankInst.instanceMatrix.needsUpdate = true;
+  group.add(plankInst);
   // Subtle straw/wood-shaving bedding inside the nest alcove.
   group.add(rectBox(ROOM.nestOpening, 0, 0.06, nestFloorMat, false, true));
 

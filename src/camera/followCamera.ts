@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { CAMERA, CUPBOARD, THROATS, type Rect, type Vec2 } from '../config';
+import { type LocalCircle, resolvePenetration } from '../sim/collision';
 import { pointInRect, raycastRects, segmentRectT } from '../sim/geometry';
 import { getLevel } from '../sim/level';
+
+const CAMERA_MARGIN_SHAPE: readonly LocalCircle[] = [{ along: 0, across: 0, radius: CAMERA.wallMargin }];
 
 export type CameraSolve = {
   pos: { x: number; y: number; z: number };
@@ -38,8 +41,11 @@ export function solveCamera(target: Vec2, yaw: number, pitch: number, distanceOv
 
   const t = raycastRects(target, desired, colliders);
   const hitDist = t * horiz;
-  const camDist = t < 1 ? Math.max(Math.min(hitDist - CAMERA.wallMargin, horiz), Math.min(CAMERA.minDistance, hitDist * 0.9)) : horiz;
-  const pos2 = { x: target.x - f.x * camDist, z: target.z - f.z * camDist };
+  const camDist = t < 1 ? Math.max(Math.min(hitDist - CAMERA.wallMargin, horiz), Math.min(CAMERA.minDistance, Math.max(0.15, hitDist - CAMERA.wallMargin))) : horiz;
+  const rawPos2 = { x: target.x - f.x * camDist, z: target.z - f.z * camDist };
+  // Enforce full wallMargin clearance even when the camera ray glances parallel to a rear/alcove wall.
+  const pos2 = resolvePenetration({ pos: rawPos2, yaw: 0 }, CAMERA_MARGIN_SHAPE, colliders).pos;
+  const actualDist = Math.hypot(pos2.x - target.x, pos2.z - target.z);
 
   // approach lowering near either throat mouth
   let dThroat = Infinity;
@@ -58,7 +64,7 @@ export function solveCamera(target: Vec2, yaw: number, pitch: number, distanceOv
     low,
     approach,
     maxY,
-    distance: camDist,
+    distance: actualDist,
   };
 }
 

@@ -7,17 +7,22 @@ import { Simulation } from './sim/sim';
 import { SoundCues } from './ui/audio';
 import { Hud } from './ui/hud';
 import { KeyState } from './ui/input';
-import { BreadRig, FamilyRig, RatRig, WorkerRig } from './world/actors';
+import { BreadRig, FamilyRig, RatRig } from './world/actors';
 import { buildKitchen } from './world/kitchen';
+import { WorkerRig } from './world/workerRig';
 
 const app = document.getElementById('app') as HTMLDivElement;
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 
-// Renderer (bundled Three.js, capped DPR for smooth >=45 FPS at 1080p+)
+function targetPixelRatio(w: number, h: number): number {
+  return w * h >= 1920 * 1080 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+}
+
+// Renderer (bundled Three.js, smart DPR cap & fast PCFShadowMap for >=45 FPS at 1080p+)
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(targetPixelRatio(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight)));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
@@ -210,6 +215,7 @@ function handleResize() {
   if (w === viewportW && h === viewportH) return;
   viewportW = w;
   viewportH = h;
+  renderer.setPixelRatio(targetPixelRatio(w, h));
   renderer.setSize(w, h, false);
   followCam.setAspect(w / h);
 }

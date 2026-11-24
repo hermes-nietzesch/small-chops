@@ -20,7 +20,7 @@ import {
   pieceLinkLength,
 } from '../config';
 import { type LocalCircle, bodyGap, resolvePenetration, sweepBody, worldCircles } from './collision';
-import { approachAngle, angleOf, circleInUnion, dist, norm, pointInRect, segmentBlocked } from './geometry';
+import { approachAngle, angleOf, circleInUnion, circleRectGap, dist, norm, pointInRect, segmentBlocked } from './geometry';
 import { getLevel } from './level';
 import {
   type AttackKind,
@@ -57,6 +57,8 @@ export type WorkerAlertMode = 'patrol' | 'startle' | 'chase' | 'windup' | 'strik
 export type WorkerAlertState = {
   mode: WorkerAlertMode;
   attackKind: AttackKind;
+  nextAttackKind: AttackKind;
+  closeRangeTimer: number;
   attackPos: Vec2;
   attackYaw: number;
   attackHit: boolean;
@@ -161,6 +163,8 @@ function initialAlert(): WorkerAlertState {
   return {
     mode: 'patrol',
     attackKind: 'stomp',
+    nextAttackKind: 'stomp',
+    closeRangeTimer: 0,
     attackPos: cloneV(WORKTOP_SPOT),
     attackYaw: 0,
     attackHit: false,
@@ -238,6 +242,15 @@ export function ratInCover(s: SimState): boolean {
   if (pointInRect(s.rat.pos, CUPBOARD.footprint)) return true;
   if (pointInRect(s.rat.pos, NEST_DELIVERY)) return true;
   return false;
+}
+
+/** True when the rat is in cover or skirting right next to a covered pocket threshold. */
+export function ratNearCover(s: SimState): boolean {
+  if (ratInCover(s)) return true;
+  for (const id of Object.keys(POCKETS) as PocketId[]) {
+    if (POCKETS[id].rects.some((r) => circleRectGap(s.rat.pos, 0, r) <= CHASE.nearCoverDistance)) return true;
+  }
+  return circleRectGap(s.rat.pos, 0, NEST_DELIVERY) <= CHASE.nearCoverDistance;
 }
 
 /** Which covered volume (if any) fully contains the mission food. */
@@ -347,8 +360,10 @@ function beginChase(s: SimState, isFreshSpot: boolean) {
   a.lastKnownPos = cloneV(s.rat.pos);
   a.caughtTimer = 0;
   a.caughtKind = null;
+  a.closeRangeTimer = 0;
   if (isFreshSpot) {
     a.alerts++;
+    a.nextAttackKind = 'stomp';
     a.mode = 'startle';
     a.timer = CHASE.startleDuration;
     a.duration = CHASE.startleDuration;
@@ -360,25 +375,25 @@ function beginChase(s: SimState, isFreshSpot: boolean) {
   }
 }
 
-function startAttack(s: SimState, dToRat: number) {
+function startAttack(s: SimState, dToRat: number, kind: AttackKind) {
+  const level = getLevel();
   const a = s.alert;
   const toRatYaw = angleOf({ x: s.rat.pos.x - s.worker.pos.x, z: s.rat.pos.z - s.worker.pos.z });
-  // Prefer direct boot stomp when very close, alternate / use broom swat at slightly further reach or near cover lips.
-  const nearCover = ratInCover(s);
-  const kind: AttackKind =
-    !nearCover && dToRat <= CHASE.stompPreferRange && a.attackCounter % 3 !== 2 ? 'stomp' : 'broom';
   a.attackCounter++;
+  a.closeRangeTimer = 0;
   a.attackKind = kind;
+  a.nextAttackKind = kind === 'stomp' ? 'broom' : 'stomp';
   a.attackYaw = toRatYaw;
   a.attackHit = false;
   if (kind === 'stomp') {
-    // Lead slightly onto the rat's current floor spot (clamped within boot lunge reach).
-    const maxLunge = 1.9;
-    const lunge = Math.min(dToRat, maxLunge);
-    a.attackPos = {
+    // Lead onto the rat's floor spot (clamped within lunge reach and outside solid furniture).
+    const lunge = Math.min(dToRat, CHASE.stompMaxLunge);
+    const rawPos = {
       x: s.worker.pos.x + Math.cos(toRatYaw) * lunge,
       z: s.worker.pos.z + Math.sin(toRatYaw) * lunge,
     };
+    const clamped = clampToWorkerWalkable(rawPos, level.workerBlockers);
+    a.attackPos = segmentBlocked(s.worker.pos, clamped, level.sightBlockers) ? cloneV(s.worker.pos) : clamped;
     a.timer = CHASE.stompWindup;
     a.duration = CHASE.stompWindup;
   } else {
@@ -651,10 +666,24 @@ export class Simulation {
         a.lastKnownPos = cloneV(s.rat.pos);
       }
 
-      // Check whether to launch a telegraphed boot stomp or broom swat
+      // Choose intended attack BEFORE triggering: on open floor, close in to stomp when stomp is up next.
       if (s.ratVisible && dToRat <= CHASE.strikeTriggerRange) {
-        startAttack(s, dToRat);
-        return;
+        const intendedKind: AttackKind = ratNearCover(s) ? 'broom' : a.nextAttackKind;
+        if (intendedKind === 'broom') {
+          startAttack(s, dToRat, 'broom');
+          return;
+        }
+        if (dToRat <= CHASE.stompPreferRange) {
+          startAttack(s, dToRat, 'stomp');
+          return;
+        }
+        a.closeRangeTimer += dt;
+        if (a.closeRangeTimer >= CHASE.stompCloseTimeout) {
+          startAttack(s, dToRat, 'broom');
+          return;
+        }
+      } else {
+        a.closeRangeTimer = 0;
       }
 
       const clampedTarget = clampToWorkerWalkable(a.lastKnownPos, level.workerBlockers);
@@ -693,8 +722,8 @@ export class Simulation {
         const strikeDur = a.attackKind === 'stomp' ? CHASE.stompStrike : CHASE.broomStrike;
         a.timer = strikeDur;
         a.duration = strikeDur;
-        // Evaluate strike impact right as the boot/broom lands!
-        const hit = !ratInCover(s) && pointInAttackZone(a.attackKind, a.attackPos, a.attackYaw, s.rat.pos);
+        // Evaluate strike impact right as the boot/broom lands (blocked by solid furniture/cupboard faces!).
+        const hit = !ratInCover(s) && pointInAttackZone(a.attackKind, a.attackPos, a.attackYaw, s.rat.pos, level.sightBlockers);
         a.attackHit = hit;
         s.events.push({ type: 'attackStrike', kind: a.attackKind, pos: cloneV(a.attackPos), yaw: a.attackYaw, hit });
         if (hit) {

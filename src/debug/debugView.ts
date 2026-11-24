@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { CHASE, NEST_DELIVERY, POCKETS, THROATS, VISION, type Rect } from '../config';
+import { NEST_DELIVERY, POCKETS, THROATS, VISION, type Rect, type Vec2 } from '../config';
 import type { CameraSolve } from '../camera/followCamera';
 import { worldCircles } from '../sim/collision';
 import { getLevel } from '../sim/level';
 import { RAT_SHAPE, type SimState, foodPocket, foodShape, isSafe, ratPocket, workerVisionFor } from '../sim/sim';
-import { visibilityFan } from '../sim/worker';
+import { cachedAttackFan, cachedVisibilityFan } from '../sim/worker';
+import { BROOM_FAN_RAYS, STOMP_FAN_RAYS } from '../world/workerRig';
 
 function rectOutline(r: Rect, y: number, color: number): THREE.LineLoop {
   const pts = [
@@ -53,7 +54,10 @@ export class DebugView {
   private readonly sightFill: THREE.Mesh | null = null;
   private readonly snagMarker: THREE.Mesh | null = null;
   private readonly lastKnownMarker: THREE.Mesh | null = null;
-  private readonly attackRing: THREE.LineLoop | null = null;
+  private readonly stompOutline: THREE.LineLoop | null = null;
+  private readonly broomOutline: THREE.LineLoop | null = null;
+  private lastSightPts: readonly Vec2[] | null = null;
+  private lastAttackPts: readonly Vec2[] | null = null;
 
   constructor(scene: THREE.Scene, parent: HTMLElement, enabled = isDebugRequested()) {
     this.enabled = enabled;
@@ -113,10 +117,20 @@ export class DebugView {
     this.lastKnownMarker.visible = false;
     this.group.add(this.lastKnownMarker);
 
-    // Attack zone debug ring (stomp radius)
-    this.attackRing = circleRing(CHASE.stompRadius, 0.2, 0xff3b30);
-    this.attackRing.visible = false;
-    this.group.add(this.attackRing);
+    // Clipped attack zone wireframes (exact match with pointInAttackZone & floor telegraphs)
+    const stompGeo = new THREE.BufferGeometry();
+    stompGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STOMP_FAN_RAYS * 3), 3));
+    this.stompOutline = new THREE.LineLoop(stompGeo, new THREE.LineBasicMaterial({ color: 0xff3b30 }));
+    this.stompOutline.frustumCulled = false;
+    this.stompOutline.visible = false;
+    this.group.add(this.stompOutline);
+
+    const broomGeo = new THREE.BufferGeometry();
+    broomGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((BROOM_FAN_RAYS + 2) * 3), 3));
+    this.broomOutline = new THREE.LineLoop(broomGeo, new THREE.LineBasicMaterial({ color: 0xff6b3d }));
+    this.broomOutline.frustumCulled = false;
+    this.broomOutline.visible = false;
+    this.group.add(this.broomOutline);
 
     // Exact worker sight fan overlay (polygon + crisp boundary)
     const count = VISION.fanRays + 2;
@@ -140,12 +154,12 @@ export class DebugView {
 
     scene.add(this.group);
 
-    // Compact live state HUD
+    // Compact live state HUD (offset below top alert banner so it never overlaps at narrow widths)
     const panel = document.createElement('pre');
     panel.id = 'debug-hud';
     panel.style.cssText =
-      'position:fixed;top:10px;right:10px;margin:0;padding:8px 10px;background:rgba(10,12,15,0.82);' +
-      'color:#dfe4ea;font:12px/1.38 ui-monospace,SFMono-Regular,Consolas,monospace;border:1px solid rgba(255,255,255,0.2);' +
+      'position:fixed;top:56px;right:10px;margin:0;padding:7px 9px;background:rgba(10,12,15,0.82);' +
+      'color:#dfe4ea;font:11px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;border:1px solid rgba(255,255,255,0.2);' +
       'border-radius:4px;pointer-events:none;z-index:50;white-space:pre;';
     parent.appendChild(panel);
     this.panel = panel;
@@ -201,23 +215,46 @@ export class DebugView {
     } else {
       this.lastKnownMarker!.visible = false;
     }
-    if ((a.mode === 'windup' || a.mode === 'strike') && a.attackKind === 'stomp') {
-      this.attackRing!.visible = true;
-      this.attackRing!.position.set(a.attackPos.x, 0, a.attackPos.z);
+    if (a.mode === 'windup' || a.mode === 'strike') {
+      const rays = a.attackKind === 'broom' ? BROOM_FAN_RAYS : STOMP_FAN_RAYS;
+      const fan = cachedAttackFan(a.attackKind, a.attackPos, a.attackYaw, level.sightBlockers, rays);
+      if (a.attackKind === 'stomp') {
+        this.stompOutline!.visible = true;
+        this.broomOutline!.visible = false;
+        if (fan !== this.lastAttackPts) {
+          const pos = this.stompOutline!.geometry.getAttribute('position') as THREE.BufferAttribute;
+          for (let i = 0; i < STOMP_FAN_RAYS; i++) pos.setXYZ(i, fan[i + 1].x, 0.2, fan[i + 1].z);
+          pos.needsUpdate = true;
+          this.lastAttackPts = fan;
+        }
+      } else {
+        this.stompOutline!.visible = false;
+        this.broomOutline!.visible = true;
+        if (fan !== this.lastAttackPts) {
+          const pos = this.broomOutline!.geometry.getAttribute('position') as THREE.BufferAttribute;
+          for (let i = 0; i < fan.length; i++) pos.setXYZ(i, fan[i].x, 0.2, fan[i].z);
+          pos.needsUpdate = true;
+          this.lastAttackPts = fan;
+        }
+      }
     } else {
-      this.attackRing!.visible = false;
+      this.stompOutline!.visible = false;
+      this.broomOutline!.visible = false;
     }
 
-    // Sight fan polygon (uses active vision params so debug matches chase cone too)
-    const fan = visibilityFan(state.worker, level.sightBlockers, VISION.fanRays, workerVisionFor(state));
-    const oPos = this.sightOutline!.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const fPos = this.sightFill!.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < fan.length; i++) {
-      oPos.setXYZ(i, fan[i].x, 0.16, fan[i].z);
-      fPos.setXYZ(i, fan[i].x, 0.1, fan[i].z);
+    // Sight fan polygon (reuses cachedVisibilityFan shared with WorkerRig; skips upload when unchanged)
+    const fan = cachedVisibilityFan(state.worker, level.sightBlockers, VISION.fanRays, workerVisionFor(state));
+    if (fan !== this.lastSightPts) {
+      const oPos = this.sightOutline!.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const fPos = this.sightFill!.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < fan.length; i++) {
+        oPos.setXYZ(i, fan[i].x, 0.16, fan[i].z);
+        fPos.setXYZ(i, fan[i].x, 0.1, fan[i].z);
+      }
+      oPos.needsUpdate = true;
+      fPos.needsUpdate = true;
+      this.lastSightPts = fan;
     }
-    oPos.needsUpdate = true;
-    fPos.needsUpdate = true;
 
     const rp = ratPocket(state) ?? 'exposed';
     const fp = foodPocket(state) ?? 'exposed';

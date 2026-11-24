@@ -1,8 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { CARRY_SPEED, CHASE, SIM, SPRINT } from '../../config';
+import { CARRY_SPEED, CHASE, CUPBOARD, SIM, SPRINT, type Vec2 } from '../../config';
 import { KeyState } from '../../ui/input';
+import { pointInRect } from '../geometry';
+import { getLevel } from '../level';
 import { Simulation, ratInCover } from '../sim';
+import { broomSweepFan, pointInAttackZone } from '../worker';
 import { type Log, drive, fetchHeelIntoBreadPocket, step, stepN, waitUntil } from './helpers';
+
+function pointInPolygon(p: Vec2, poly: Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i];
+    const b = poly[j];
+    if (a.z > p.z !== b.z > p.z && p.x < ((b.x - a.x) * (p.z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+function distToPolygonEdge(p: Vec2, poly: Vec2[]): number {
+  let best = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j];
+    const b = poly[i];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const l2 = abx * abx + abz * abz || 1e-12;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.z - a.z) * abz) / l2));
+    best = Math.min(best, Math.hypot(p.x - (a.x + abx * t), p.z - (a.z + abz * t)));
+  }
+  return best;
+}
 
 describe('Build check 6: rat sprint/scuttle, realistic worker chase, stomp/broom dodge, and escape-to-cover', () => {
   it('Shift sprint boosts empty speed, drains stamina, recovers faster in cover, and clears on pause', () => {
@@ -127,5 +154,111 @@ describe('Build check 6: rat sprint/scuttle, realistic worker chase, stomp/broom
     // Because we escaped instead of getting caught, the dropped heel is still sitting on the exposed floor!
     expect(sim.state.food.pos).toEqual(droppedPos);
     expect(sim.state.food.held).toBe(false);
+  });
+
+  it('open-floor chase triggers boot stomp (windup -> strike), verifying both hit and sprint dodge, then alternates to broom swat', () => {
+    // 1. Dodge stomp on open floor, then verify second attack alternates to broom swat
+    const simDodge = new Simulation();
+    const logDodge: Log = [];
+    waitUntil(simDodge, (s) => s.state.worker.phase.id === 'watch-crossing', 60 * 60, logDodge);
+    drive(simDodge, [{ x: -11.5, z: 8.8 }, { x: -2.0, z: 8.75 }], {
+      log: logDodge,
+      allowDetection: true,
+      stopWhen: (s) => s.state.alert.mode !== 'patrol',
+    });
+    waitUntil(simDodge, (s) => s.state.alert.mode === 'windup', 60 * 12, logDodge);
+    expect(simDodge.state.alert.attackKind).toBe('stomp');
+    expect(simDodge.state.alert.duration).toBeCloseTo(CHASE.stompWindup, 5);
+
+    // Sprint sideways along open strip during stomp windup -> clean dodge
+    for (let i = 0; i < 60; i++) {
+      step(simDodge, { move: { x: 1, z: 0 }, sprint: true }, logDodge);
+      if (simDodge.state.alert.mode === 'recover') break;
+    }
+    const firstStrike = logDodge.find((e) => e.type === 'attackStrike');
+    expect(firstStrike && firstStrike.type === 'attackStrike' && firstStrike.kind).toBe('stomp');
+    expect(firstStrike && firstStrike.type === 'attackStrike' && firstStrike.hit).toBe(false);
+    expect(simDodge.state.detections).toBe(0);
+
+    // Stay on open floor as worker recovers & closes in again -> alternates to broom swat!
+    waitUntil(simDodge, (s) => s.state.alert.mode === 'windup', 60 * 10, logDodge);
+    expect(simDodge.state.alert.attackKind).toBe('broom');
+    expect(simDodge.state.alert.duration).toBeCloseTo(CHASE.broomWindup, 5);
+
+    // 2. Stand still when stomp lands -> caught by stomp & restored to snapshot
+    const simHit = new Simulation();
+    const logHit: Log = [];
+    waitUntil(simHit, (s) => s.state.worker.phase.id === 'watch-crossing', 60 * 60, logHit);
+    drive(simHit, [{ x: -11.5, z: 8.8 }, { x: -2.0, z: 8.75 }], {
+      log: logHit,
+      allowDetection: true,
+      stopWhen: (s) => s.state.alert.mode !== 'patrol',
+    });
+    waitUntil(simHit, (s) => s.state.alert.mode === 'windup', 60 * 12, logHit);
+    expect(simHit.state.alert.attackKind).toBe('stomp');
+    // Don't move: stomp lands and catches the rat
+    waitUntil(simHit, (s) => s.state.detections > 0, 60 * 3, logHit);
+    const hitStrike = logHit.find((e) => e.type === 'attackStrike');
+    expect(hitStrike && hitStrike.type === 'attackStrike' && hitStrike.kind).toBe('stomp');
+    expect(hitStrike && hitStrike.type === 'attackStrike' && hitStrike.hit).toBe(true);
+    expect(logHit.some((e) => e.type === 'caught' && e.kind === 'stomp')).toBe(true);
+    // After brief caught freeze, snapshot is restored cleanly
+    waitUntil(simHit, (s) => s.state.alert.mode === 'patrol', 60 * 3, logHit);
+    expect(logHit.some((e) => e.type === 'detected')).toBe(true);
+  });
+
+  it('solid cupboard corner blocks broom swat and stomp hits, and broomSweepFan matches pointInAttackZone', () => {
+    const level = getLevel();
+    const corner = { x: CUPBOARD.footprint.maxX, z: CUPBOARD.footprint.maxZ }; // (10, 7)
+    // Worker standing just in front-west of the bread-side cupboard corner, swinging northeast toward the corner
+    const attackPos: Vec2 = { x: 9.1, z: 8.0 };
+    const attackYaw = -Math.PI / 4; // facing toward (+x, -z) across the cupboard corner
+
+    // A point in front of the cupboard (clear LOS, within broom & stomp range): HIT
+    const exposedPoint: Vec2 = { x: 10.1, z: 7.4 };
+    expect(pointInAttackZone('broom', attackPos, attackYaw, exposedPoint, level.sightBlockers)).toBe(true);
+    expect(pointInAttackZone('stomp', attackPos, attackYaw, exposedPoint, level.sightBlockers)).toBe(true);
+
+    // A point tucked behind the cupboard corner (within broomRange 4.1 and stompRadius 2.15, but blocked by cupboard wood!): BLOCKED
+    const behindCornerClose: Vec2 = { x: 10.3, z: 6.5 };
+    expect(Math.hypot(behindCornerClose.x - attackPos.x, behindCornerClose.z - attackPos.z)).toBeLessThan(CHASE.stompRadius);
+    expect(pointInAttackZone('stomp', attackPos, attackYaw, behindCornerClose, level.sightBlockers)).toBe(false);
+    expect(pointInAttackZone('broom', attackPos, attackYaw, behindCornerClose, level.sightBlockers)).toBe(false);
+
+    const behindCornerMid: Vec2 = { x: 10.6, z: 5.8 };
+    expect(Math.hypot(behindCornerMid.x - attackPos.x, behindCornerMid.z - attackPos.z)).toBeLessThan(CHASE.broomRange);
+    expect(pointInAttackZone('broom', attackPos, attackYaw, behindCornerMid, level.sightBlockers)).toBe(false);
+
+    // Verify broomSweepFan clips cleanly against cupboard/furniture faces and agrees with pointInAttackZone
+    const fan = broomSweepFan(attackPos, attackYaw, level.sightBlockers, 240);
+    // No vertex of the broom fan may penetrate the interior of the cupboard
+    for (const pt of fan) {
+      expect(
+        pointInRect(pt, {
+          minX: CUPBOARD.footprint.minX + 0.02,
+          maxX: CUPBOARD.footprint.maxX - 0.02,
+          minZ: CUPBOARD.footprint.minZ + 0.02,
+          maxZ: CUPBOARD.footprint.maxZ - 0.02,
+        }),
+      ).toBe(false);
+    }
+
+    let mismatches = 0;
+    let hits = 0;
+    let misses = 0;
+    for (let dx = -3; dx <= 3; dx += 0.25) {
+      for (let dz = -3; dz <= 3; dz += 0.25) {
+        const p = { x: corner.x + dx, z: corner.z + dz };
+        if (pointInRect(p, CUPBOARD.footprint)) continue;
+        const inZone = pointInAttackZone('broom', attackPos, attackYaw, p, level.sightBlockers);
+        const inFan = pointInPolygon(p, fan);
+        if (inZone) hits++;
+        else misses++;
+        if (inZone !== inFan && distToPolygonEdge(p, fan) > 0.14) mismatches++;
+      }
+    }
+    expect(hits).toBeGreaterThan(0);
+    expect(misses).toBeGreaterThan(0);
+    expect(mismatches).toBe(0);
   });
 });
