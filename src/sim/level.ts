@@ -1,4 +1,4 @@
-import { CUPBOARD, FURNITURE, ROOM, type Rect, throatMaxZ, throatMinZ } from '../config';
+import { CUPBOARD, FURNITURE, POCKETS, ROOM, TABLE, type Rect, throatMaxZ, throatMinZ } from '../config';
 
 const r = (minX: number, maxX: number, minZ: number, maxZ: number): Rect => ({ minX, maxX, minZ, maxZ });
 
@@ -52,6 +52,8 @@ export type Level = {
   cameraHigh: Rect[];
   /** Camera colliders when below the cupboard underside (tunnel walls instead of carcass). */
   cameraLow: Rect[];
+  /** Human worker movement blockers (cannot enter cupboard, under table, or deep into covered pockets). */
+  workerBlockers: Rect[];
 };
 
 let cached: Level | null = null;
@@ -67,6 +69,14 @@ export function getLevel(): Level {
     sightBlockers: [CUPBOARD.footprint, ...furniture],
     cameraHigh: [...walls, CUPBOARD.footprint, ...furniture],
     cameraLow: [...walls, ...cupboard, ...furniture],
+    workerBlockers: [
+      ...walls,
+      CUPBOARD.footprint,
+      ...furniture,
+      TABLE.top,
+      ...POCKETS.nest.rects,
+      ...POCKETS.bread.rects,
+    ],
   };
   return cached;
 }

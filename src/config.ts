@@ -66,6 +66,26 @@ export const CARRY_SPEED = {
   heel: 0.65,
 } as const;
 
+/** Rat sprint / scuttle burst ([Shift]). */
+export const SPRINT = {
+  /** Speed multipliers on top of carry speed while sprinting. */
+  emptyMultiplier: 1.68,
+  pieceMultiplier: 1.45,
+  /** Dragging the whole heel allows only a small desperate heave; drop [E] to bolt fast. */
+  heelMultiplier: 1.12,
+  maxStamina: 1.0,
+  /** Stamina drained per second while actively sprinting. */
+  drainRate: 0.36,
+  /** Delay (s) after stopping sprint before stamina starts refilling. */
+  regenDelay: 0.4,
+  /** Stamina refilled per second in exposed areas. */
+  regenRate: 0.52,
+  /** Faster stamina recovery while catching breath in cover. */
+  coverRegenRate: 0.85,
+  /** Minimum stamina required to begin a new sprint burst (prevents stutter at 0). */
+  minToStart: 0.12,
+} as const;
+
 // ---------------------------------------------------------------------------
 // Drag link (tether between rat body and held food)
 // ---------------------------------------------------------------------------
@@ -222,6 +242,44 @@ export const SUSPICION = {
   grace: 1.0,
   /** Suspicion drained per second while out of sight (full = 1). */
   drainRate: 0.6,
+} as const;
+
+/** Realistic worker pursuit, telegraphed stomp / broom-swat attacks, and search-to-give-up tuning. */
+export const CHASE = {
+  /** Human floor-plane collider radius (cannot fit under cupboard, under table, or inside pockets). */
+  workerRadius: 1.05,
+  /** Brief startle reaction when first spotting the rat so the player immediately reads the threat. */
+  startleDuration: 0.28,
+  /** Faster than walking rat (4.5) and heel drag (~3.3), slower than empty sprinting rat (~7.56). */
+  chaseSpeed: 6.2,
+  /** Brisk walk back to the worktop patrol anchor after losing the rat. */
+  returnSpeed: 4.8,
+  /** Agile turning speed (rad/s) during pursuit and searching. */
+  turnRate: 7.5,
+  /** Wider alert vision cone while actively hunting or searching. */
+  visionRange: 34,
+  visionHalfAngle: (45 * Math.PI) / 180,
+  /** Distance from worker center to rat at which a telegraphed attack starts. */
+  strikeTriggerRange: 3.6,
+  /** Distance below which the worker prefers a direct boot stomp over a wider broom swat. */
+  stompPreferRange: 2.55,
+  /** Boot stomp timings and lethal catch radius. */
+  stompWindup: 0.42,
+  stompStrike: 0.12,
+  stompRecover: 0.55,
+  stompRadius: 2.15,
+  /** Broom swat timings and sweeping frontal arc. */
+  broomWindup: 0.48,
+  broomStrike: 0.14,
+  broomRecover: 0.62,
+  broomRange: 4.1,
+  broomHalfAngle: (58 * Math.PI) / 180,
+  /** Seconds worker sweeps lantern around last known position before giving up. */
+  searchDuration: 4.0,
+  /** Sweep half-angle (rad) while searching. */
+  searchSweepAngle: 1.05,
+  /** Brief visceral impact beat (s) when stomped/hit before restoring the last safe snapshot. */
+  caughtFreezeDuration: 0.55,
 } as const;
 
 /**

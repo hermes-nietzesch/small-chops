@@ -101,6 +101,7 @@ function replayGame() {
   sim.reset();
   keys.clear();
   dragging = false;
+  ratRig.clearDust();
   breadRig.clearCrumbs();
   familyRig.reset();
   followCam.reset();
@@ -259,8 +260,20 @@ function frame(now: number) {
     while (accumulator >= SIM.dt && steps < SIM.maxStepsPerFrame) {
       const events = sim.step(keys.simInput(followCam.yaw));
       breadRig.consumeEvents(events);
+      workerRig.consumeEvents(events);
       hud.consumeEvents(events);
       sound.consume(sim.state, events);
+      for (const e of events) {
+        if (e.type === 'attackStrike') {
+          const d = Math.hypot(sim.state.rat.pos.x - e.pos.x, sim.state.rat.pos.z - e.pos.z);
+          const near = Math.max(0.08, 1 - d / 16);
+          followCam.addShake((e.kind === 'stomp' ? 0.34 : 0.2) * near, 0.24);
+        } else if (e.type === 'caught') {
+          followCam.addShake(0.45, 0.42);
+        } else if (e.type === 'spotted') {
+          followCam.addShake(0.12, 0.16);
+        }
+      }
       accumulator -= SIM.dt;
       steps++;
       if (events.some((e) => e.type === 'delivered')) {
@@ -282,10 +295,10 @@ function frame(now: number) {
   const animDt = sim.state.paused ? 0 : rawDt;
   kitchen.update(visualTime);
   const hidePieceForSharing = familyRig.update(sim.state, animDt, visualTime);
-  ratRig.update(sim.state, visualTime);
+  ratRig.update(sim.state, visualTime, animDt);
   breadRig.update(sim.state, animDt, visualTime, hidePieceForSharing);
-  workerRig.update(sim.state, visualTime);
-  followCam.update(sim.state.rat.pos, rawDt);
+  workerRig.update(sim.state, visualTime, animDt);
+  followCam.update(sim.state.rat.pos, rawDt, false, sim.state.rat.sprinting);
 
   hud.update(sim.state, started, followCam.yaw, rawDt);
   debugView.update(sim.state, followCam.last, fps, viewportW, viewportH);

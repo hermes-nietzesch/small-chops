@@ -70,10 +70,23 @@ export class FollowCamera {
   last: CameraSolve | null = null;
   private smoothY: number = CAMERA.targetHeight + CAMERA.distance * Math.sin(CAMERA.pitchDefault);
   private smoothDist: number = CAMERA.distance;
+  private smoothFov: number = CAMERA.fovY;
+  private shakeIntensity = 0;
+  private shakeTimer = 0;
+  private shakeDuration = 0;
+  private shakePhase = 0;
   private fixedShot: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(CAMERA.fovY, aspect, CAMERA.near, CAMERA.far);
+  }
+
+  addShake(intensity: number, duration: number) {
+    if (intensity >= this.shakeIntensity || this.shakeTimer <= 0) {
+      this.shakeIntensity = intensity;
+      this.shakeDuration = Math.max(0.05, duration);
+      this.shakeTimer = this.shakeDuration;
+    }
   }
 
   look(dx: number, dy: number, sensitivity: number) {
@@ -96,9 +109,25 @@ export class FollowCamera {
     this.fixedShot = null;
     this.smoothDist = CAMERA.distance;
     this.smoothY = CAMERA.targetHeight + CAMERA.distance * Math.sin(CAMERA.pitchDefault);
+    this.smoothFov = CAMERA.fovY;
+    this.shakeIntensity = 0;
+    this.shakeTimer = 0;
+    this.camera.fov = CAMERA.fovY;
+    this.camera.updateProjectionMatrix();
   }
 
-  update(target: Vec2, dt: number, snap = false) {
+  update(target: Vec2, dt: number, snap = false, sprinting = false) {
+    // Subtle FOV widening during frantic rat sprint
+    const targetFov = sprinting && !this.fixedShot ? CAMERA.fovY + 4.5 : CAMERA.fovY;
+    const nextFov = snap ? targetFov : this.smoothFov + (targetFov - this.smoothFov) * (1 - Math.exp(-8 * dt));
+    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+      this.smoothFov = nextFov;
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    } else {
+      this.smoothFov = nextFov;
+    }
+
     if (this.fixedShot) {
       const k = snap ? 1 : 1 - Math.exp(-3 * dt);
       this.camera.position.lerp(this.fixedShot.pos, k);
@@ -113,8 +142,23 @@ export class FollowCamera {
     const yTarget = s.pos.y;
     this.smoothY = snap ? yTarget : this.smoothY + (yTarget - this.smoothY) * (1 - Math.exp(-CAMERA.heightLerp * dt));
     const y = Math.min(this.smoothY, s.maxY, full.maxY);
-    this.camera.position.set(s.pos.x, Math.max(0.25, y), s.pos.z);
-    this.camera.lookAt(s.look.x, s.look.y, s.look.z);
+
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    if (this.shakeTimer > 0 && dt > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      this.shakePhase += dt * 48;
+      const decay = this.shakeTimer / Math.max(0.01, this.shakeDuration);
+      const amp = this.shakeIntensity * decay;
+      sx = Math.sin(this.shakePhase * 1.1) * amp;
+      sy = Math.cos(this.shakePhase * 1.7) * amp * 0.8;
+      sz = Math.sin(this.shakePhase * 0.9 + 1.3) * amp;
+    }
+
+    const finalY = Math.max(0.25, Math.min(s.maxY, y + sy));
+    this.camera.position.set(s.pos.x + sx, finalY, s.pos.z + sz);
+    this.camera.lookAt(s.look.x, s.look.y + sy * 0.35, s.look.z);
     this.last = { ...s, pos: { x: s.pos.x, y, z: s.pos.z } };
   }
 }

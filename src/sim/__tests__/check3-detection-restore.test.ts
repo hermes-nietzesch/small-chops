@@ -14,7 +14,12 @@ function assertFoodOnce(s: SimState) {
 
 const watching = (sim: Simulation) => sim.state.worker.phase.id === 'boot-plant';
 
-describe('Build check 3: exposed drop + detection restores last safe snapshot', () => {
+/** Wait for the worker to spot, chase down, strike/catch, and finish the caught impact restore. */
+function waitUntilCaughtAndRestored(sim: Simulation, log?: Log) {
+  waitUntil(sim, (s) => s.state.detections > 0 && s.state.alert.caughtTimer <= 0 && s.state.alert.mode === 'patrol', 60 * 25, log);
+}
+
+describe('Build check 3: exposed drop + caught by chasing worker restores last safe snapshot', () => {
   it('pre-tear: restores rat, heel and attachment; walking back alone keeps the earlier snapshot', () => {
     const sim = new Simulation();
     const log: Log = [];
@@ -40,10 +45,16 @@ describe('Build check 3: exposed drop + detection restores last safe snapshot', 
     expect(sim.state.commits).toBe(commitsBefore);
     expect(sim.state.snapshot).toEqual(snap);
 
-    // step out and get seen during the worker's watch
+    // step out, get spotted (triggers chase!), stand still to get chased down and stomped/swatted
     waitUntil(sim, watching, 60 * 60, log);
-    drive(sim, [{ x: 12.0, z: 8.8 }, { x: 4.0, z: 8.5 }], { log, allowDetection: true, stopWhen: (s) => s.state.detections > 0 });
-    waitUntil(sim, (s) => s.state.detections > 0, 60 * 10, log);
+    drive(sim, [{ x: 12.0, z: 8.8 }, { x: 4.0, z: 8.5 }], {
+      log,
+      allowDetection: true,
+      stopWhen: (s) => s.state.alert.mode !== 'patrol',
+    });
+    waitUntilCaughtAndRestored(sim, log);
+    expect(log.filter((e) => e.type === 'spotted').length).toBe(1);
+    expect(log.filter((e) => e.type === 'caught').length).toBe(1);
     expect(log.filter((e) => e.type === 'detected').length).toBe(1);
 
     const s = sim.state;
@@ -54,6 +65,7 @@ describe('Build check 3: exposed drop + detection restores last safe snapshot', 
     expect(s.suspicion).toBe(0);
     expect(s.patrolTime).toBe(0);
     expect(s.worker.phase.id).toBe('worktop-work');
+    expect(s.alert.mode).toBe('patrol');
     assertFoodOnce(s);
     // no checkpoint fires immediately from the restore itself
     const c = s.commits;
@@ -85,8 +97,12 @@ describe('Build check 3: exposed drop + detection restores last safe snapshot', 
     expect(sim.state.snapshot).toEqual(snap);
 
     waitUntil(sim, watching, 60 * 60, log);
-    drive(sim, [{ x: 12.0, z: 8.8 }, { x: 4.0, z: 8.5 }], { log, allowDetection: true, stopWhen: (s) => s.state.detections > 0 });
-    waitUntil(sim, (s) => s.state.detections > 0, 60 * 10, log);
+    drive(sim, [{ x: 12.0, z: 8.8 }, { x: 4.0, z: 8.5 }], {
+      log,
+      allowDetection: true,
+      stopWhen: (s) => s.state.alert.mode !== 'patrol',
+    });
+    waitUntilCaughtAndRestored(sim, log);
 
     const s = sim.state;
     expect(s.rat.pos).toEqual(snap.rat.pos);
@@ -94,15 +110,19 @@ describe('Build check 3: exposed drop + detection restores last safe snapshot', 
     expect(s.remainder).toEqual(snap.remainder);
     expect(s.suspicion).toBe(0);
     expect(s.worker.phase.id).toBe('worktop-work');
+    expect(s.alert.mode).toBe('patrol');
     assertFoodOnce(s);
   });
 
-  it('detection before any safe commit restores the start (intact heel at the bread source)', () => {
+  it('getting caught before any safe commit restores the start (intact heel at the bread source)', () => {
     const sim = new Simulation();
     const start = structuredClone(sim.state.snapshot);
     waitUntil(sim, watching, 60 * 60);
-    drive(sim, [{ x: -11.5, z: 8.8 }, { x: -4, z: 8.5 }], { allowDetection: true, stopWhen: (s) => s.state.detections > 0 });
-    waitUntil(sim, (s) => s.state.detections > 0, 60 * 10);
+    drive(sim, [{ x: -11.5, z: 8.8 }, { x: -4, z: 8.5 }], {
+      allowDetection: true,
+      stopWhen: (s) => s.state.alert.mode !== 'patrol',
+    });
+    waitUntilCaughtAndRestored(sim);
     expect(sim.state.rat.pos).toEqual(start.rat.pos);
     expect(sim.state.food).toEqual(start.food);
     assertFoodOnce(sim.state);

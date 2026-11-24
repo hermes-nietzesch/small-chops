@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { NEST_DELIVERY, POCKETS, THROATS, VISION, type Rect } from '../config';
+import { CHASE, NEST_DELIVERY, POCKETS, THROATS, VISION, type Rect } from '../config';
 import type { CameraSolve } from '../camera/followCamera';
 import { worldCircles } from '../sim/collision';
 import { getLevel } from '../sim/level';
-import { RAT_SHAPE, type SimState, foodPocket, foodShape, isSafe, ratPocket } from '../sim/sim';
+import { RAT_SHAPE, type SimState, foodPocket, foodShape, isSafe, ratPocket, workerVisionFor } from '../sim/sim';
 import { visibilityFan } from '../sim/worker';
 
 function rectOutline(r: Rect, y: number, color: number): THREE.LineLoop {
@@ -52,6 +52,8 @@ export class DebugView {
   private readonly sightOutline: THREE.LineLoop | null = null;
   private readonly sightFill: THREE.Mesh | null = null;
   private readonly snagMarker: THREE.Mesh | null = null;
+  private readonly lastKnownMarker: THREE.Mesh | null = null;
+  private readonly attackRing: THREE.LineLoop | null = null;
 
   constructor(scene: THREE.Scene, parent: HTMLElement, enabled = isDebugRequested()) {
     this.enabled = enabled;
@@ -102,6 +104,19 @@ export class DebugView {
     );
     this.snagMarker.visible = false;
     this.group.add(this.snagMarker);
+
+    // Last known rat position marker during chase/search
+    this.lastKnownMarker = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.45, 0),
+      new THREE.MeshBasicMaterial({ color: 0xffa502, wireframe: true }),
+    );
+    this.lastKnownMarker.visible = false;
+    this.group.add(this.lastKnownMarker);
+
+    // Attack zone debug ring (stomp radius)
+    this.attackRing = circleRing(CHASE.stompRadius, 0.2, 0xff3b30);
+    this.attackRing.visible = false;
+    this.group.add(this.attackRing);
 
     // Exact worker sight fan overlay (polygon + crisp boundary)
     const count = VISION.fanRays + 2;
@@ -178,8 +193,23 @@ export class DebugView {
       this.snagMarker!.visible = false;
     }
 
-    // Sight fan polygon
-    const fan = visibilityFan(state.worker, level.sightBlockers, VISION.fanRays);
+    // Last known marker & attack ring
+    const a = state.alert;
+    if (a.mode !== 'patrol') {
+      this.lastKnownMarker!.visible = true;
+      this.lastKnownMarker!.position.set(a.lastKnownPos.x, 0.75, a.lastKnownPos.z);
+    } else {
+      this.lastKnownMarker!.visible = false;
+    }
+    if ((a.mode === 'windup' || a.mode === 'strike') && a.attackKind === 'stomp') {
+      this.attackRing!.visible = true;
+      this.attackRing!.position.set(a.attackPos.x, 0, a.attackPos.z);
+    } else {
+      this.attackRing!.visible = false;
+    }
+
+    // Sight fan polygon (uses active vision params so debug matches chase cone too)
+    const fan = visibilityFan(state.worker, level.sightBlockers, VISION.fanRays, workerVisionFor(state));
     const oPos = this.sightOutline!.geometry.getAttribute('position') as THREE.BufferAttribute;
     const fPos = this.sightFill!.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < fan.length; i++) {
@@ -192,14 +222,18 @@ export class DebugView {
     const rp = ratPocket(state) ?? 'exposed';
     const fp = foodPocket(state) ?? 'exposed';
     const w = state.worker;
+    const alertStr =
+      a.mode === 'patrol'
+        ? `patrol (${w.phase.id} ${(w.phaseT * 100).toFixed(0)}%)`
+        : `${a.mode}${a.mode === 'windup' || a.mode === 'strike' ? `(${a.attackKind})` : ''}${a.timer > 0 ? ` ${a.timer.toFixed(2)}s` : ''}`;
     this.panel.textContent = [
       `DEBUG (?debug=1)  ${width}x${height}  ${fps.toFixed(0)} FPS`,
       `mode: ${state.mode}${state.paused ? ' [PAUSED]' : ''}  t=${state.time.toFixed(1)}s`,
-      `rat: (${state.rat.pos.x.toFixed(2)}, ${state.rat.pos.z.toFixed(2)})  spd=${state.rat.speed.toFixed(2)}  pocket=${rp}`,
+      `rat: (${state.rat.pos.x.toFixed(2)}, ${state.rat.pos.z.toFixed(2)})  spd=${state.rat.speed.toFixed(2)}${state.rat.sprinting ? ' [SPRINT]' : ''}  stam=${(state.rat.stamina * 100).toFixed(0)}%  pocket=${rp}`,
       `food: ${state.food.portion} held=${state.food.held} (${state.food.pos.x.toFixed(2)}, ${state.food.pos.z.toFixed(2)})  pocket=${fp}`,
       `snag: ${state.snagThroat ?? 'none'}  tether=${state.linkDistance.toFixed(2)}${state.taut ? ' [TAUT]' : ''}  tear=${(state.tear.progress * 200).toFixed(0)}%`,
-      `patrol: ${w.phase.id} (${(w.phaseT * 100).toFixed(0)}%)  cycle=${w.cycleTime.toFixed(1)}s`,
-      `sight: visible=${state.ratVisible}  suspicion=${(state.suspicion * 100).toFixed(0)}%  detections=${state.detections}`,
+      `alert: ${alertStr}`,
+      `sight: visible=${state.ratVisible}  suspicion=${(state.suspicion * 100).toFixed(0)}%  alerts=${a.alerts}  escapes=${a.escapes}  caught=${state.detections}`,
       `checkpoint: #${state.commits} (${state.lastCommit.reason})  safeNow=${isSafe(state)}`,
       `camera: ${camSolve ? `${camSolve.low ? 'LOW' : 'HIGH'} y=${camSolve.pos.y.toFixed(2)} d=${camSolve.distance.toFixed(2)}` : 'fixed'}`,
     ].join('\n');

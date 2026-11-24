@@ -1,14 +1,15 @@
 import type { SimEvent, SimState } from '../sim/sim';
 
 /**
- * Optional, muted-safe Web Audio cues (footsteps, snag thud, tear rustle, alert).
+ * Optional, muted-safe Web Audio cues (footsteps, chase stomp/broom, snag thud, tear rustle, alert).
  * Completely safe when AudioContext is unavailable, blocked, headless, or muted.
  * All gameplay cues remain 100% legible visually with audio muted.
  */
 export class SoundCues {
   muted = false;
   private ctx: AudioContext | null = null;
-  private lastStepCount = 0;
+  private lastStepCount = -1;
+  private lastChaseStepCount = -1;
 
   unlock() {
     if (this.muted || typeof window === 'undefined') return;
@@ -47,15 +48,26 @@ export class SoundCues {
   }
 
   consume(state: SimState, events: readonly SimEvent[]) {
-    // Worker heavy boot footfall during walk
-    if (state.worker.phase.kind === 'walk') {
+    // Worker heavy boot footfall during patrol walk or active chase/return
+    if (state.alert.mode === 'patrol' && state.worker.phase.kind === 'walk') {
       const stepIdx = Math.floor(state.worker.walkDistance / 3.0);
       if (stepIdx !== this.lastStepCount) {
         this.lastStepCount = stepIdx;
         this.beep(92, 42, 0.14, 0.08, 'triangle');
       }
+      this.lastChaseStepCount = -1;
+    } else if (state.alert.mode === 'chase' || state.alert.mode === 'return') {
+      const stride = state.alert.mode === 'chase' ? 2.25 : 2.75;
+      const stepIdx = Math.floor(state.alert.chaseWalkDistance / stride);
+      if (stepIdx !== this.lastChaseStepCount) {
+        this.lastChaseStepCount = stepIdx;
+        const loud = state.alert.mode === 'chase';
+        this.beep(loud ? 118 : 92, loud ? 40 : 44, loud ? 0.13 : 0.14, loud ? 0.12 : 0.07, 'triangle');
+      }
+      this.lastStepCount = -1;
     } else {
       this.lastStepCount = -1;
+      this.lastChaseStepCount = -1;
     }
 
     for (const e of events) {
@@ -63,8 +75,18 @@ export class SoundCues {
       else if (e.type === 'pickup') this.beep(260, 340, 0.08, 0.05, 'sine');
       else if (e.type === 'drop') this.beep(200, 130, 0.08, 0.05, 'sine');
       else if (e.type === 'tearComplete') this.beep(420, 180, 0.16, 0.08, 'sawtooth');
-      else if (e.type === 'detected') this.beep(220, 110, 0.25, 0.1, 'sawtooth');
-      else if (e.type === 'delivered') this.beep(392, 523, 0.28, 0.07, 'sine');
+      else if (e.type === 'spotted') this.beep(310, 520, 0.22, 0.11, 'sawtooth');
+      else if (e.type === 'attackWindup') this.beep(180, e.kind === 'stomp' ? 110 : 340, 0.18, 0.07, 'triangle');
+      else if (e.type === 'attackStrike') {
+        if (e.kind === 'stomp') this.beep(120, 28, 0.22, 0.16, 'triangle');
+        else this.beep(360, 95, 0.18, 0.12, 'sawtooth');
+      } else if (e.type === 'caught') {
+        this.beep(680, 240, 0.2, 0.11, 'sawtooth');
+      } else if (e.type === 'escaped') {
+        this.beep(330, 440, 0.22, 0.06, 'sine');
+      } else if (e.type === 'delivered') {
+        this.beep(392, 523, 0.28, 0.07, 'sine');
+      }
     }
   }
 }

@@ -129,6 +129,96 @@ body {
   background: linear-gradient(90deg, #f3c669, #fff0c2);
 }
 
+/* Subtle rat sprint stamina bar */
+.stamina-bar {
+  width: 156px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(16, 13, 10, 0.78);
+  border: 1px solid rgba(244, 232, 200, 0.34);
+  overflow: hidden;
+}
+
+.stamina-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #74c69d, #d8f3dc);
+  transition: background 120ms ease;
+}
+
+.stamina-bar.is-exhausted .stamina-bar-fill {
+  background: linear-gradient(90deg, #e0533c, #f4a261);
+}
+
+/* Chase & Search screen-edge vignette (muted-safe) */
+.alert-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.alert-vignette.is-chase {
+  box-shadow: inset 0 0 110px rgba(215, 42, 32, 0.55);
+  animation: chasePulse 0.65s ease-in-out infinite alternate;
+}
+
+.alert-vignette.is-search {
+  box-shadow: inset 0 0 80px rgba(225, 136, 40, 0.32);
+}
+
+@keyframes chasePulse {
+  from {
+    box-shadow: inset 0 0 85px rgba(215, 42, 32, 0.36);
+  }
+  to {
+    box-shadow: inset 0 0 130px rgba(235, 52, 38, 0.68);
+  }
+}
+
+/* Top-center chase / search banner */
+.alert-banner {
+  position: fixed;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+
+.alert-banner.is-chase {
+  background: rgba(88, 18, 14, 0.9);
+  border: 1px solid rgba(255, 112, 92, 0.72);
+  color: #ffe8e2;
+}
+
+.alert-banner.is-search {
+  background: rgba(68, 42, 14, 0.88);
+  border: 1px solid rgba(255, 190, 92, 0.65);
+  color: #ffefd2;
+}
+
+.search-bar {
+  width: 170px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(14, 11, 8, 0.75);
+  overflow: hidden;
+}
+
+.search-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ff9f43, #ffdd87);
+}
+
 /* Directional suspicion indicator centered around screen center, pointing toward worker */
 .suspicion-wrap {
   position: fixed;
@@ -159,6 +249,11 @@ body {
   filter: drop-shadow(0 0 8px rgba(255, 92, 58, 0.75));
 }
 
+.suspicion-arrow.is-chase::before {
+  border-bottom-color: #ff4757;
+  filter: drop-shadow(0 0 12px rgba(255, 52, 52, 0.95));
+}
+
 .suspicion-fill {
   margin-top: 4px;
   width: 8px;
@@ -180,6 +275,12 @@ body {
   font-size: 14px;
   font-weight: 600;
   color: #ffe3dc;
+}
+
+.hud-toast.is-calm {
+  background: rgba(20, 48, 34, 0.88);
+  border-color: rgba(116, 198, 157, 0.6);
+  color: #dff7ea;
 }
 
 /* Modals & Ending Banner */

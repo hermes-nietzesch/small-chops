@@ -10,6 +10,7 @@ const MOVE_KEYS = {
 
 export const INTERACT_KEY = 'KeyE';
 export const TEAR_KEY = 'KeyR';
+export const SPRINT_KEYS = ['ShiftLeft', 'ShiftRight'] as const;
 
 /** Pure held-key tracker (DOM-free, testable). */
 export class KeyState {
@@ -72,6 +73,7 @@ export class KeyState {
       move: this.moveVector(cameraYaw),
       interact: this.consumePressed(INTERACT_KEY),
       tear: this.isDown(TEAR_KEY),
+      sprint: this.any(SPRINT_KEYS),
     };
   }
 }

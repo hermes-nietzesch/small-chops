@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { CLEARANCE, ROOM, VISION, WORKER_VISUAL, type Vec2 } from '../config';
+import { CHASE, CLEARANCE, ROOM, VISION, WORKER_VISUAL, type Vec2 } from '../config';
 import { getLevel } from '../sim/level';
-import type { Portion, SimEvent, SimState } from '../sim/sim';
+import { type Portion, type SimEvent, type SimState, workerVisionFor } from '../sim/sim';
 import { visibilityFan } from '../sim/worker';
 
 // ---------------------------------------------------------------------------
@@ -98,46 +98,122 @@ function createRatMesh(scale = 1, furHex = 0x7b7168, earHex = 0xb88b82): {
   return { root, body, head, tail, paws };
 }
 
+type DustPuff = { mesh: THREE.Mesh; vel: THREE.Vector3; life: number; maxLife: number };
+
 export class RatRig {
   readonly rig = createRatMesh(1.0, 0x867c72, 0xc2938a);
+  private readonly dustGroup = new THREE.Group();
+  private readonly dustGeo = new THREE.BoxGeometry(0.16, 0.12, 0.16);
+  private readonly dustMat = new THREE.MeshBasicMaterial({ color: 0xc2b29b, transparent: true, opacity: 0.55, depthWrite: false });
+  private readonly dust: DustPuff[] = [];
+  private dustCooldown = 0;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.rig.root);
+    scene.add(this.dustGroup);
   }
 
-  update(state: SimState, time: number) {
+  clearDust() {
+    for (const d of this.dust) this.dustGroup.remove(d.mesh);
+    this.dust.length = 0;
+  }
+
+  private spawnDust(pos: Vec2, heading: number) {
+    const m = new THREE.Mesh(this.dustGeo, this.dustMat);
+    const backX = -Math.cos(heading);
+    const backZ = -Math.sin(heading);
+    m.position.set(pos.x + backX * 0.55 + (Math.random() - 0.5) * 0.3, 0.12, pos.z + backZ * 0.55 + (Math.random() - 0.5) * 0.3);
+    m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    this.dustGroup.add(m);
+    this.dust.push({
+      mesh: m,
+      vel: new THREE.Vector3(backX * (1.2 + Math.random() * 1.4) + (Math.random() - 0.5), 0.7 + Math.random() * 0.9, backZ * (1.2 + Math.random() * 1.4) + (Math.random() - 0.5)),
+      life: 0,
+      maxLife: 0.35 + Math.random() * 0.25,
+    });
+    while (this.dust.length > 40) {
+      const old = this.dust.shift()!;
+      this.dustGroup.remove(old.mesh);
+    }
+  }
+
+  update(state: SimState, time: number, dt = 0) {
     const r = state.rat;
     this.rig.root.position.set(r.pos.x, 0, r.pos.z);
     this.rig.root.rotation.y = -r.heading;
 
-    const stride = r.distance * 4.2;
+    // Brief caught squash/flinch when hit by stomp or broom
+    if (state.alert.caughtTimer > 0) {
+      this.rig.body.scale.set(1.22, 0.45, 1.28);
+      this.rig.body.position.y = 0;
+      this.rig.body.rotation.z = Math.sin(time * 60) * 0.14;
+      this.updateDust(dt);
+      return;
+    }
+
+    const sprinting = r.sprinting && r.moving;
+    const stride = r.distance * (sprinting ? 5.6 : 4.2);
     const movingAmt = Math.min(1, r.speed / 2.2);
 
-    // Scurry bob + subtle drag strain
-    const bob = Math.abs(Math.sin(stride)) * 0.09 * movingAmt;
+    // Lower scuttling crouch & faster energetic bob when sprinting!
+    this.rig.body.scale.set(sprinting ? 1.12 : 1, sprinting ? 0.86 : 1, sprinting ? 0.94 : 1);
+    const bob = Math.abs(Math.sin(stride)) * (sprinting ? 0.13 : 0.09) * movingAmt;
     const tearShake = state.tear.progress > 0 ? Math.sin(time * 38) * 0.05 : 0;
     this.rig.body.position.y = bob;
-    this.rig.body.position.x = state.taut ? 0.05 : 0;
-    this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * 0.05;
+    this.rig.body.position.x = state.taut ? 0.05 : sprinting ? 0.08 : 0;
+    this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * (sprinting ? 0.09 : 0.05);
 
-    // Head breath or tear nibble
-    this.rig.head.rotation.z = state.tear.progress > 0 ? -0.22 + Math.sin(time * 32) * 0.16 : Math.sin(time * 3.1) * 0.04;
+    // Head breath, frantic sprint stretch, or tear nibble
+    this.rig.head.rotation.z =
+      state.tear.progress > 0
+        ? -0.22 + Math.sin(time * 32) * 0.16
+        : sprinting
+          ? -0.08 + Math.sin(stride * 2) * 0.06
+          : Math.sin(time * 3.1) * 0.04;
     this.rig.head.rotation.y = tearShake * 3;
 
     // Alternating paw scurry
     this.rig.paws.forEach((p, idx) => {
       const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
       const baseX = idx < 2 ? 0.32 : -0.36;
-      p.position.x = baseX + Math.sin(phase) * 0.18 * movingAmt;
-      p.position.y = 0.1 + Math.max(0, Math.cos(phase)) * 0.12 * movingAmt;
+      const reach = sprinting ? 0.25 : 0.18;
+      p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
+      p.position.y = 0.1 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.16 : 0.12) * movingAmt;
     });
 
-    // Trailing wagging tail
+    // Trailing wagging tail (whips fast while sprinting!)
     this.rig.tail.forEach((seg, i) => {
-      const w = Math.sin(stride * 0.85 - i * 0.75 + time * 1.4) * (0.06 + i * 0.055) * (0.35 + movingAmt * 0.85);
+      const amp = (0.06 + i * 0.055) * (0.35 + movingAmt * (sprinting ? 1.25 : 0.85));
+      const w = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.75 + time * 1.4) * amp;
       seg.position.z = w;
       seg.rotation.y = -w * 0.45;
     });
+
+    if (sprinting && dt > 0) {
+      this.dustCooldown -= dt;
+      if (this.dustCooldown <= 0) {
+        this.spawnDust(r.pos, r.heading);
+        this.dustCooldown = 0.075;
+      }
+    }
+    this.updateDust(dt);
+  }
+
+  private updateDust(dt: number) {
+    if (dt <= 0) return;
+    for (let i = this.dust.length - 1; i >= 0; i--) {
+      const d = this.dust[i];
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        this.dustGroup.remove(d.mesh);
+        this.dust.splice(i, 1);
+        continue;
+      }
+      d.mesh.position.addScaledVector(d.vel, dt);
+      d.vel.multiplyScalar(Math.max(0, 1 - 3.5 * dt));
+      const s = 1 - d.life / d.maxLife;
+      d.mesh.scale.setScalar(Math.max(0.01, s * 1.25));
+    }
   }
 }
 
@@ -146,14 +222,11 @@ export class RatRig {
 // ---------------------------------------------------------------------------
 function createHeelGroup(missingBite = false): THREE.Group {
   const g = new THREE.Group();
-  // High-value pale crumb & golden crust so the bread stands out clearly across the kitchen.
   const crust = new THREE.MeshStandardMaterial({ color: 0xb97c3e, roughness: 0.78 });
   const crumb = new THREE.MeshStandardMaterial({ color: 0xf4e8c8, roughness: 0.88, emissive: 0x302614, emissiveIntensity: 0.22 });
 
-  const depth = CLEARANCE.heelDepth; // along local X
-  const width = CLEARANCE.heelWidth; // along local Z
-
-  // Main pale sliced face (facing +X / rat side) & rounded dark-golden heel crust on -X
+  const depth = CLEARANCE.heelDepth;
+  const width = CLEARANCE.heelWidth;
   const baseW = missingBite ? width * 0.72 : width;
   const offsetZ = missingBite ? -width * 0.14 : 0;
 
@@ -175,7 +248,6 @@ function createHeelGroup(missingBite = false): THREE.Group {
   g.add(crustTop);
 
   if (missingBite) {
-    // Jagged torn edge where the piece came off
     const tearFace = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.5, 0.56, 0.22), crumb);
     tearFace.position.set(0.06, 0.32, offsetZ + baseW * 0.48);
     tearFace.rotation.y = 0.28;
@@ -238,7 +310,6 @@ export class BreadRig {
         maxLife: 1.0 + Math.random() * 0.9,
       });
     }
-    // Keep crumb count bounded
     while (this.crumbs.length > 90) {
       const old = this.crumbs.shift()!;
       this.crumbGroup.remove(old.mesh);
@@ -337,12 +408,10 @@ export class FamilyRig {
     for (const m of this.sharedMorsels) m.visible = false;
   }
 
-  /** Returns true once the waiting rat has broken the torn piece into shared morsels. */
   update(state: SimState, dt: number, time: number): boolean {
     if (state.mode !== 'delivered') {
       this.deliveryClock = 0;
       for (const m of this.sharedMorsels) m.visible = false;
-      // Gentle idle waiting animation at the nest threshold
       this.waiter.head.rotation.y = Math.sin(time * 1.4) * 0.22;
       this.waiter.head.rotation.z = Math.sin(time * 2.5) * 0.05;
       this.pups.forEach((p, idx) => {
@@ -357,7 +426,6 @@ export class FamilyRig {
     const k = Math.min(1, this.deliveryClock / 1.4);
 
     if (portion === 'heel') {
-      // Whole heel: family gathers closely around the intact heel together.
       const spots: [THREE.Vector3, { root: THREE.Group; head: THREE.Group }][] = [
         [new THREE.Vector3(food.x + 1.25, 0, food.z + 0.15), this.waiter],
         [new THREE.Vector3(food.x - 1.1, 0, food.z - 0.35), this.pups[0]],
@@ -372,7 +440,6 @@ export class FamilyRig {
       return false;
     }
 
-    // Torn piece: waiting rat steps up, breaks the piece apart, and shares morsels with the smaller rats.
     const breakDone = this.deliveryClock > 1.05;
     const waiterSpot = new THREE.Vector3(food.x + 0.72, 0, food.z - 0.15);
     this.waiter.root.position.lerp(waiterSpot, Math.min(1, dt * 3.8));
@@ -413,18 +480,50 @@ export class FamilyRig {
 }
 
 // ---------------------------------------------------------------------------
-// Articulated kitchen worker + heavy readable boots + exact floor light pool
+// Articulated kitchen worker + boots + broom prop + floor light & attack telegraphs
 // ---------------------------------------------------------------------------
+function buildSectorGeometry(radius: number, halfAngle: number, segs = 28): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const verts = new Float32Array((segs + 2) * 3);
+  verts[0] = 0;
+  verts[1] = 0;
+  verts[2] = 0;
+  for (let i = 0; i <= segs; i++) {
+    const a = -halfAngle + (2 * halfAngle * i) / segs;
+    verts[(i + 1) * 3] = Math.cos(a) * radius;
+    verts[(i + 1) * 3 + 1] = 0;
+    verts[(i + 1) * 3 + 2] = Math.sin(a) * radius;
+  }
+  const idx: number[] = [];
+  for (let i = 1; i <= segs; i++) idx.push(0, i + 1, i);
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
 export class WorkerRig {
   readonly root = new THREE.Group();
   private readonly leftBoot = new THREE.Group();
   private readonly rightBoot = new THREE.Group();
   private readonly upperBody = new THREE.Group();
+  private readonly broomPivot = new THREE.Group();
   private readonly plantRing: THREE.Mesh;
   private readonly lightPoolMesh: THREE.Mesh;
   private readonly lightPoolMat: THREE.MeshBasicMaterial;
   private readonly lightPoolGeo: THREE.BufferGeometry;
   private readonly shadowDisc: THREE.Mesh;
+
+  // Floor attack telegraphs & impact shockwave
+  private readonly stompZone = new THREE.Group();
+  private readonly stompFill: THREE.Mesh;
+  private readonly stompRingMat: THREE.MeshBasicMaterial;
+  private readonly stompFillMat: THREE.MeshBasicMaterial;
+  private readonly broomZone = new THREE.Group();
+  private readonly broomFill: THREE.Mesh;
+  private readonly broomFillMat: THREE.MeshBasicMaterial;
+  private readonly broomOutlineMat: THREE.MeshBasicMaterial;
+  private readonly impactRing: THREE.Mesh;
+  private impactAge = 99;
 
   constructor(scene: THREE.Scene) {
     const bootLeather = new THREE.MeshStandardMaterial({ color: 0x261a14, roughness: 0.72 });
@@ -441,26 +540,21 @@ export class WorkerRig {
 
     const buildBoot = (side: -1 | 1): THREE.Group => {
       const g = new THREE.Group();
-      // Sole
       const sole = new THREE.Mesh(new THREE.BoxGeometry(bl + 0.14, 0.24, bw + 0.1), bootSole);
       sole.position.set(bl * 0.2, 0.12, 0);
       sole.castShadow = true;
       g.add(sole);
-      // Toe + vamp (strongly directional forward along +X so facing/pivot reads at rat height!)
       const vamp = new THREE.Mesh(new THREE.BoxGeometry(bl, bh * 0.58, bw), bootLeather);
       vamp.position.set(bl * 0.2, 0.24 + bh * 0.29, 0);
       vamp.castShadow = true;
       g.add(vamp);
-      // Ankle cuff & lower leg
       const cuff = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.05, bh * 1.25, bw * 1.02), bootLeather);
       cuff.position.set(-bl * 0.15, bh * 0.9, 0);
       cuff.castShadow = true;
       g.add(cuff);
-      // Bright brass buckle on the front of the boot so foot angle is readable in dim light
       const b = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, bw * 0.6), buckle);
       b.position.set(bl * 0.32, bh * 0.65, 0);
       g.add(b);
-      // Lower calf
       const leg = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.95, 10.5, bw * 0.95), trouser);
       leg.position.set(-bl * 0.15, bh + 5.2, 0);
       leg.castShadow = true;
@@ -473,7 +567,6 @@ export class WorkerRig {
     this.rightBoot = buildBoot(1);
     this.root.add(this.leftBoot, this.rightBoot);
 
-    // Upper body & apron (head sits high at y ~ 26-28, naturally above rat-height framing)
     const pelvis = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.0, 3.6), trouser);
     pelvis.position.set(-0.2, 12.2, 0);
     pelvis.castShadow = true;
@@ -489,7 +582,6 @@ export class WorkerRig {
     apronMesh.castShadow = true;
     this.upperBody.add(apronMesh);
 
-    // Lantern held slightly forward at waist height (visually anchors the floor light pool)
     const lantern = new THREE.Mesh(
       new THREE.BoxGeometry(0.75, 1.2, 0.75),
       new THREE.MeshStandardMaterial({ color: 0xffd27a, emissive: 0xffa833, emissiveIntensity: 1.8 }),
@@ -497,13 +589,27 @@ export class WorkerRig {
     lantern.position.set(1.9, 11.5, 1.5);
     this.upperBody.add(lantern);
 
+    // Kitchen broom held in left hand — swings low across the floor during broom swat!
+    const handleMat = new THREE.MeshStandardMaterial({ color: 0x6b4728, roughness: 0.8 });
+    const bristleMat = new THREE.MeshStandardMaterial({ color: 0xbfa065, roughness: 0.92 });
+    this.broomPivot.position.set(1.0, 12.5, -1.8);
+    const broomStick = new THREE.Mesh(new THREE.BoxGeometry(0.28, 12.2, 0.28), handleMat);
+    broomStick.position.set(0, -5.0, 0);
+    broomStick.castShadow = true;
+    this.broomPivot.add(broomStick);
+    const broomHead = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.55, 2.2), bristleMat);
+    broomHead.position.set(0.1, -11.4, 0);
+    broomHead.castShadow = true;
+    this.broomPivot.add(broomHead);
+    this.upperBody.add(this.broomPivot);
+
     const head = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.5, 2.0), new THREE.MeshStandardMaterial({ color: 0xc2a38b, roughness: 0.85 }));
     head.position.set(-0.1, 23.4, 0);
     this.upperBody.add(head);
 
     this.root.add(this.upperBody);
 
-    // Boot-plant telegraph floor ring (visible during boot-plant / pivot phases with audio muted!)
+    // Boot-plant telegraph floor ring
     const ringGeo = new THREE.RingGeometry(0.9, 1.45, 24);
     ringGeo.rotateX(-Math.PI / 2);
     this.plantRing = new THREE.Mesh(
@@ -513,7 +619,7 @@ export class WorkerRig {
     this.plantRing.position.y = 0.05;
     scene.add(this.plantRing);
 
-    // Grounded contact shadow disc beneath the worker
+    // Grounded contact shadow disc
     const discGeo = new THREE.CircleGeometry(2.4, 24);
     discGeo.rotateX(-Math.PI / 2);
     this.shadowDisc = new THREE.Mesh(
@@ -541,80 +647,252 @@ export class WorkerRig {
     this.lightPoolMesh.frustumCulled = false;
     scene.add(this.lightPoolMesh);
 
+    // Stomp floor danger telegraph (outer boundary ring + expanding inner charge disc)
+    const stompOuterGeo = new THREE.RingGeometry(CHASE.stompRadius - 0.16, CHASE.stompRadius, 36);
+    stompOuterGeo.rotateX(-Math.PI / 2);
+    this.stompRingMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.85, depthWrite: false });
+    this.stompZone.add(new THREE.Mesh(stompOuterGeo, this.stompRingMat));
+
+    const stompFillGeo = new THREE.CircleGeometry(CHASE.stompRadius, 32);
+    stompFillGeo.rotateX(-Math.PI / 2);
+    this.stompFillMat = new THREE.MeshBasicMaterial({ color: 0xff5a36, transparent: true, opacity: 0.34, depthWrite: false });
+    this.stompFill = new THREE.Mesh(stompFillGeo, this.stompFillMat);
+    this.stompZone.add(this.stompFill);
+    this.stompZone.position.y = 0.06;
+    this.stompZone.visible = false;
+    scene.add(this.stompZone);
+
+    // Broom floor danger telegraph wedge
+    const broomOuterGeo = buildSectorGeometry(CHASE.broomRange, CHASE.broomHalfAngle, 28);
+    this.broomOutlineMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b30,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.broomZone.add(new THREE.Mesh(broomOuterGeo, this.broomOutlineMat));
+    this.broomFillMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b3d,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.broomFill = new THREE.Mesh(buildSectorGeometry(CHASE.broomRange, CHASE.broomHalfAngle, 28), this.broomFillMat);
+    this.broomFill.position.y = 0.005;
+    this.broomZone.add(this.broomFill);
+    this.broomZone.position.y = 0.06;
+    this.broomZone.visible = false;
+    scene.add(this.broomZone);
+
+    // Impact shockwave ring on boot slam / broom impact
+    const impGeo = new THREE.RingGeometry(0.6, 1.15, 28);
+    impGeo.rotateX(-Math.PI / 2);
+    this.impactRing = new THREE.Mesh(
+      impGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffb36b, transparent: true, opacity: 0, depthWrite: false }),
+    );
+    this.impactRing.position.y = 0.07;
+    scene.add(this.impactRing);
+
     scene.add(this.root);
   }
 
-  update(state: SimState, time: number) {
+  consumeEvents(events: readonly SimEvent[]) {
+    for (const e of events) {
+      if (e.type === 'attackStrike') {
+        this.impactRing.position.set(e.pos.x, 0.07, e.pos.z);
+        this.impactAge = 0;
+      }
+    }
+  }
+
+  update(state: SimState, time: number, dt = 0) {
     const w = state.worker;
+    const a = state.alert;
     const halfStance = WORKER_VISUAL.stanceWidth / 2;
     this.root.position.set(w.pos.x, 0, w.pos.z);
     this.root.rotation.y = -w.yaw;
     this.shadowDisc.position.set(w.pos.x, 0.02, w.pos.z);
 
-    // Reset boot offsets
+    // Reset transforms
     this.leftBoot.position.set(0, 0, -halfStance);
     this.rightBoot.position.set(0, 0, halfStance);
     this.leftBoot.rotation.set(0, 0, 0);
     this.rightBoot.rotation.set(0, 0, 0);
-    this.upperBody.position.y = 0;
+    this.upperBody.position.set(0, 0, 0);
+    this.upperBody.rotation.set(0, 0, 0);
+    // Rest broom angled upright beside worker
+    this.broomPivot.position.set(0.6, 12.6, -2.0);
+    this.broomPivot.rotation.set(0.08, 0, -0.18);
 
     const ringMat = this.plantRing.material as THREE.MeshBasicMaterial;
     ringMat.opacity = 0;
+    this.stompZone.visible = false;
+    this.broomZone.visible = false;
 
-    if (w.phase.kind === 'walk') {
-      const cycle = (w.walkDistance / (WORKER_VISUAL.walkStepInterval * 6.5)) * Math.PI * 2;
-      const swing = Math.sin(cycle) * 1.15;
-      const liftL = Math.max(0, Math.cos(cycle)) * 0.45;
-      const liftR = Math.max(0, -Math.cos(cycle)) * 0.45;
+    if (a.mode === 'patrol') {
+      if (w.phase.kind === 'walk') {
+        const cycle = (w.walkDistance / (WORKER_VISUAL.walkStepInterval * 6.5)) * Math.PI * 2;
+        const swing = Math.sin(cycle) * 1.15;
+        const liftL = Math.max(0, Math.cos(cycle)) * 0.45;
+        const liftR = Math.max(0, -Math.cos(cycle)) * 0.45;
+        this.leftBoot.position.set(swing, liftL, -halfStance);
+        this.rightBoot.position.set(-swing, liftR, halfStance);
+        this.upperBody.position.y = Math.abs(Math.sin(cycle)) * 0.16;
+      } else if (w.phase.kind === 'plant') {
+        const planted = w.phase.plantedBoot === 'left' ? this.leftBoot : this.rightBoot;
+        const free = w.phase.plantedBoot === 'left' ? this.rightBoot : this.leftBoot;
+        const stomp = Math.sin(Math.min(1, w.phaseT * 2.5) * Math.PI);
+        planted.position.x = 0.55;
+        planted.position.y = Math.max(0, 0.35 * (1 - Math.min(1, w.phaseT * 2.2)));
+        free.position.x = -0.3;
+        free.position.y = 0.28 * Math.min(1, w.phaseT * 1.5);
+        free.rotation.z = -0.18;
+        const wp = new THREE.Vector3();
+        planted.getWorldPosition(wp);
+        this.plantRing.position.set(wp.x, 0.05, wp.z);
+        this.plantRing.scale.setScalar(0.75 + w.phaseT * 1.1);
+        ringMat.color.setHex(0xffcf70);
+        ringMat.opacity = (1 - w.phaseT) * 0.55 + stomp * 0.15;
+      } else if (w.phase.kind === 'pivot') {
+        const planted = w.phase.plantedBoot === 'left' ? this.leftBoot : this.rightBoot;
+        const free = w.phase.plantedBoot === 'left' ? this.rightBoot : this.leftBoot;
+        const arc = Math.sin(w.phaseT * Math.PI);
+        planted.position.x = 0.35 * (1 - w.phaseT);
+        free.position.y = arc * 0.45;
+        free.position.x = -0.3 + arc * 0.6;
+        free.rotation.z = -arc * 0.2;
+      } else if (w.phase.kind === 'work') {
+        this.upperBody.position.y = Math.sin(time * 2.4) * 0.1;
+      }
+    } else if (a.mode === 'startle') {
+      const k = 1 - Math.max(0, a.timer / Math.max(0.01, a.duration));
+      this.upperBody.position.y = Math.sin(k * Math.PI) * 0.55;
+      this.upperBody.rotation.z = -0.1 * Math.sin(k * Math.PI);
+      this.plantRing.position.set(w.pos.x, 0.05, w.pos.z);
+      this.plantRing.scale.setScalar(1.0 + k * 1.8);
+      ringMat.color.setHex(0xff4757);
+      ringMat.opacity = (1 - k) * 0.75;
+    } else if (a.mode === 'chase' || a.mode === 'return') {
+      const fast = a.mode === 'chase';
+      const stepStride = fast ? 2.25 : 2.75;
+      const cycle = (a.chaseWalkDistance / stepStride) * Math.PI * 2;
+      const swing = Math.sin(cycle) * (fast ? 1.55 : 1.15);
+      const liftL = Math.max(0, Math.cos(cycle)) * (fast ? 0.85 : 0.45);
+      const liftR = Math.max(0, -Math.cos(cycle)) * (fast ? 0.85 : 0.45);
       this.leftBoot.position.set(swing, liftL, -halfStance);
       this.rightBoot.position.set(-swing, liftR, halfStance);
-      this.upperBody.position.y = Math.abs(Math.sin(cycle)) * 0.16;
-    } else if (w.phase.kind === 'plant') {
-      // Explicit boot-plant telegraph before turning: planted boot stomps firmly, free boot lifts slightly!
-      const planted = w.phase.plantedBoot === 'left' ? this.leftBoot : this.rightBoot;
-      const free = w.phase.plantedBoot === 'left' ? this.rightBoot : this.leftBoot;
-      const stomp = Math.sin(Math.min(1, w.phaseT * 2.5) * Math.PI);
-      planted.position.x = 0.55;
-      planted.position.y = Math.max(0, 0.35 * (1 - Math.min(1, w.phaseT * 2.2)));
-      free.position.x = -0.3;
-      free.position.y = 0.28 * Math.min(1, w.phaseT * 1.5);
-      free.rotation.z = -0.18;
-      // Visual floor ripple ring under the planted boot (muted-safe telegraph)
-      const wp = new THREE.Vector3();
-      planted.getWorldPosition(wp);
-      this.plantRing.position.set(wp.x, 0.05, wp.z);
-      const s = 0.75 + w.phaseT * 1.1;
-      this.plantRing.scale.setScalar(s);
-      ringMat.opacity = (1 - w.phaseT) * 0.55 + stomp * 0.15;
-    } else if (w.phase.kind === 'pivot') {
-      const planted = w.phase.plantedBoot === 'left' ? this.leftBoot : this.rightBoot;
-      const free = w.phase.plantedBoot === 'left' ? this.rightBoot : this.leftBoot;
-      const arc = Math.sin(w.phaseT * Math.PI);
-      planted.position.x = 0.35 * (1 - w.phaseT);
-      free.position.y = arc * 0.45;
-      free.position.x = -0.3 + arc * 0.6;
-      free.rotation.z = -arc * 0.2;
-    } else if (w.phase.kind === 'work') {
-      // Subtle worktop/hearth sway
-      this.upperBody.position.y = Math.sin(time * 2.4) * 0.1;
+      this.upperBody.position.y = Math.abs(Math.sin(cycle)) * (fast ? 0.34 : 0.16);
+      this.upperBody.rotation.z = fast ? -0.14 : -0.04; // leaning forward in pursuit!
+      if (fast) {
+        // Hold broom ready at waist height while chasing
+        this.broomPivot.position.set(1.2, 11.2, -1.6);
+        this.broomPivot.rotation.set(0.28, 0.2, 0.35);
+      }
+    } else if (a.mode === 'windup' || a.mode === 'strike' || a.mode === 'recover') {
+      const progress = 1 - Math.max(0, a.timer / Math.max(0.01, a.duration));
+      if (a.attackKind === 'stomp') {
+        const dx = a.attackPos.x - w.pos.x;
+        const dz = a.attackPos.z - w.pos.z;
+        const forwardReach = Math.hypot(dx, dz);
+        if (a.mode === 'windup') {
+          // Dramatic high boot lift clearly visible from rat eye-level!
+          const lift = Math.sin(Math.min(1, progress * 1.25) * (Math.PI / 2));
+          this.rightBoot.position.set(forwardReach * 0.55 * lift, lift * 2.9, halfStance * 0.65);
+          this.rightBoot.rotation.z = 0.25 * lift;
+          this.upperBody.position.y = lift * 0.45;
+          this.stompZone.visible = true;
+          this.stompZone.position.set(a.attackPos.x, 0.06, a.attackPos.z);
+          this.stompFill.scale.setScalar(Math.max(0.08, progress));
+          this.stompRingMat.opacity = 0.65 + Math.sin(time * 28) * 0.25;
+          this.stompFillMat.opacity = 0.22 + progress * 0.32;
+        } else if (a.mode === 'strike') {
+          // Boot slams straight down onto the target spot!
+          this.rightBoot.position.set(forwardReach * 0.85, 0, halfStance * 0.45);
+          this.upperBody.position.y = -0.35;
+          this.upperBody.rotation.z = -0.18;
+          this.stompZone.visible = true;
+          this.stompZone.position.set(a.attackPos.x, 0.06, a.attackPos.z);
+          this.stompFill.scale.setScalar(1);
+          this.stompFillMat.opacity = 0.65;
+        } else {
+          // Recovering balance back from stomp
+          const back = 1 - progress;
+          this.rightBoot.position.set(forwardReach * 0.85 * back, 0.25 * Math.sin(progress * Math.PI), halfStance * (0.45 + 0.55 * progress));
+          this.upperBody.rotation.z = -0.14 * back;
+        }
+      } else {
+        // Broom swat: sweep wooden broom low across the floor arc!
+        this.broomPivot.position.set(1.5, 11.4, -0.8);
+        if (a.mode === 'windup') {
+          const k = Math.min(1, progress);
+          this.upperBody.rotation.z = -0.22 * k;
+          this.broomPivot.rotation.set(0.35, -CHASE.broomHalfAngle - 0.35 * k, 0.48 * k);
+          this.broomZone.visible = true;
+          this.broomZone.position.set(a.attackPos.x, 0.06, a.attackPos.z);
+          this.broomZone.rotation.y = -a.attackYaw;
+          this.broomFill.scale.setScalar(Math.max(0.1, progress));
+          this.broomFillMat.opacity = 0.2 + progress * 0.3;
+        } else if (a.mode === 'strike') {
+          const sweep = -CHASE.broomHalfAngle + progress * (CHASE.broomHalfAngle * 2.1);
+          this.upperBody.rotation.z = -0.26;
+          this.broomPivot.rotation.set(0.42, sweep, 0.62);
+          this.broomZone.visible = true;
+          this.broomZone.position.set(a.attackPos.x, 0.06, a.attackPos.z);
+          this.broomZone.rotation.y = -a.attackYaw;
+          this.broomFill.scale.setScalar(1);
+          this.broomFillMat.opacity = 0.58;
+        } else {
+          const back = 1 - progress;
+          this.upperBody.rotation.z = -0.2 * back;
+          this.broomPivot.rotation.set(0.15 + 0.25 * back, CHASE.broomHalfAngle * back, 0.5 * back);
+        }
+      }
+    } else if (a.mode === 'search') {
+      // Lean slightly forward peering under furniture while sweeping lantern
+      this.upperBody.rotation.z = -0.12;
+      this.upperBody.position.y = Math.sin(time * 3.5) * 0.12;
+      this.broomPivot.position.set(1.1, 11.5, -1.6);
+      this.broomPivot.rotation.set(0.2, 0.1, 0.25);
     }
 
-    // Update exact floor-projected light pool from worker sight fan
+    // Impact shockwave animation
+    const impMat = this.impactRing.material as THREE.MeshBasicMaterial;
+    if (this.impactAge < 0.42) {
+      this.impactAge += dt;
+      const u = Math.min(1, this.impactAge / 0.42);
+      this.impactRing.scale.setScalar(0.8 + u * 2.9);
+      impMat.opacity = (1 - u) * 0.78;
+    } else {
+      impMat.opacity = 0;
+    }
+
+    // Update exact floor-projected light pool using the active vision cone
     const level = getLevel();
-    const pts = visibilityFan(w, level.sightBlockers, VISION.fanRays);
+    const activeVision = workerVisionFor(state);
+    const pts = visibilityFan(w, level.sightBlockers, VISION.fanRays, activeVision);
     const posAttr = this.lightPoolGeo.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < pts.length; i++) {
       posAttr.setXYZ(i, pts[i].x, 0.035, pts[i].z);
     }
     posAttr.needsUpdate = true;
 
-    // Color & opacity shift cleanly with suspicion/visibility state (completely synced to sim!)
+    // Color & opacity shift cleanly with alert mode / suspicion
     const sus = state.suspicion;
-    const watching = w.phase.id === 'watch-crossing' || w.phase.id === 'pivot-to-crossing';
-    if (sus > 0.01) {
+    const chasing = a.mode === 'startle' || a.mode === 'chase' || a.mode === 'windup' || a.mode === 'strike' || a.mode === 'recover';
+    if (chasing) {
+      this.lightPoolMat.color.setHex(0xff4c38);
+      this.lightPoolMat.opacity = 0.28 + Math.sin(time * 18) * 0.05;
+    } else if (a.mode === 'search') {
+      this.lightPoolMat.color.setHex(0xff9238);
+      this.lightPoolMat.opacity = 0.23 + Math.sin(time * 10) * 0.03;
+    } else if (sus > 0.01) {
       this.lightPoolMat.color.setRGB(1.0, 0.78 - sus * 0.55, 0.42 - sus * 0.32);
       this.lightPoolMat.opacity = 0.2 + sus * 0.22 + Math.sin(time * 16) * 0.03 * sus;
     } else {
+      const watching = w.phase.id === 'watch-crossing' || w.phase.id === 'pivot-to-crossing';
       this.lightPoolMat.color.setHex(watching ? 0xffd782 : 0xf2c572);
       this.lightPoolMat.opacity = watching ? 0.19 : 0.13;
     }
