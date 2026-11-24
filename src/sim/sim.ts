@@ -29,6 +29,7 @@ import {
   clampToWorkerWalkable,
   moveWorkerToward,
   pointInAttackZone,
+  pointInBroomSweepSlice,
   workerCanSee,
   workerPoseAt,
 } from './worker';
@@ -62,6 +63,8 @@ export type WorkerAlertState = {
   attackPos: Vec2;
   attackYaw: number;
   attackHit: boolean;
+  /** 0..1 progress across the active broom sweep during `strike` (kept in lockstep with WorkerRig). */
+  sweepProgress: number;
   timer: number;
   duration: number;
   lastKnownPos: Vec2;
@@ -168,6 +171,7 @@ function initialAlert(): WorkerAlertState {
     attackPos: cloneV(WORKTOP_SPOT),
     attackYaw: 0,
     attackHit: false,
+    sweepProgress: 0,
     timer: 0,
     duration: 0,
     lastKnownPos: cloneV(WORKTOP_SPOT),
@@ -385,6 +389,7 @@ function startAttack(s: SimState, dToRat: number, kind: AttackKind) {
   a.nextAttackKind = kind === 'stomp' ? 'broom' : 'stomp';
   a.attackYaw = toRatYaw;
   a.attackHit = false;
+  a.sweepProgress = 0;
   if (kind === 'stomp') {
     // Lead onto the rat's floor spot (clamped within lunge reach and outside solid furniture).
     const lunge = Math.min(dToRat, CHASE.stompMaxLunge);
@@ -722,22 +727,53 @@ export class Simulation {
         const strikeDur = a.attackKind === 'stomp' ? CHASE.stompStrike : CHASE.broomStrike;
         a.timer = strikeDur;
         a.duration = strikeDur;
-        // Evaluate strike impact right as the boot/broom lands (blocked by solid furniture/cupboard faces!).
-        const hit = !ratInCover(s) && pointInAttackZone(a.attackKind, a.attackPos, a.attackYaw, s.rat.pos, level.sightBlockers);
-        a.attackHit = hit;
-        s.events.push({ type: 'attackStrike', kind: a.attackKind, pos: cloneV(a.attackPos), yaw: a.attackYaw, hit });
-        if (hit) {
-          s.detections++;
-          a.caughtTimer = CHASE.caughtFreezeDuration;
-          a.caughtKind = a.attackKind;
-          s.events.push({ type: 'caught', kind: a.attackKind, pos: cloneV(s.rat.pos) });
+        a.sweepProgress = 0;
+        a.attackHit = false;
+        if (a.attackKind === 'stomp') {
+          // Stomp impacts instantaneously as the boot slams down (blocked by solid furniture/cupboard faces).
+          const hit = !ratInCover(s) && pointInAttackZone('stomp', a.attackPos, a.attackYaw, s.rat.pos, level.sightBlockers);
+          a.attackHit = hit;
+          s.events.push({ type: 'attackStrike', kind: 'stomp', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit });
+          if (hit) {
+            s.detections++;
+            a.caughtTimer = CHASE.caughtFreezeDuration;
+            a.caughtKind = 'stomp';
+            s.events.push({ type: 'caught', kind: 'stomp', pos: cloneV(s.rat.pos) });
+          }
         }
+        // Broom sweep checks each part of the arc progressively during `strike` as the broom head moves across it.
       }
       return;
     }
 
     if (a.mode === 'strike') {
       s.suspicion = 1;
+      if (a.attackKind === 'broom' && !a.attackHit) {
+        const prevU = a.sweepProgress;
+        a.timer -= dt;
+        const nextU = Math.min(1, 1 - Math.max(0, a.timer) / Math.max(1e-6, a.duration));
+        a.sweepProgress = nextU;
+        const hit =
+          !ratInCover(s) &&
+          pointInBroomSweepSlice(a.attackPos, a.attackYaw, prevU, nextU, s.rat.pos, level.sightBlockers);
+        if (hit) {
+          a.attackHit = true;
+          s.detections++;
+          a.caughtTimer = CHASE.caughtFreezeDuration;
+          a.caughtKind = 'broom';
+          s.events.push({ type: 'attackStrike', kind: 'broom', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit: true });
+          s.events.push({ type: 'caught', kind: 'broom', pos: cloneV(s.rat.pos) });
+          return;
+        }
+        if (a.timer <= 0) {
+          s.events.push({ type: 'attackStrike', kind: 'broom', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit: false });
+          a.mode = 'recover';
+          a.timer = CHASE.broomRecover;
+          a.duration = CHASE.broomRecover;
+        }
+        return;
+      }
+
       a.timer -= dt;
       if (a.timer <= 0) {
         a.mode = 'recover';

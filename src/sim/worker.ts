@@ -163,8 +163,16 @@ export function cachedAttackFan(kind: AttackKind, attackPos: Vec2, attackYaw: nu
     : attackFanMemo(attackPos, 0, Math.PI, CHASE.stompRadius, blockers, rays);
 }
 
+export const BROOM_SWEEP_HALF_ARC = 0.14; // rad (~8 deg) bristle-head angular half-width around the broom centerline
+
+/** Exact broom sweep angle relative to `attackYaw` in [-broomHalfAngle, +broomHalfAngle] for progress `u` in [0, 1]. */
+export function broomSweepAngleAt(u: number): number {
+  const t = Math.max(0, Math.min(1, u));
+  return -CHASE.broomHalfAngle + t * (CHASE.broomHalfAngle * 2);
+}
+
 /**
- * Exact floor-plane hit zone for boot stomp or broom swat (shared by sim, 3D telegraphs, and debug view).
+ * Exact floor-plane hit zone for boot stomp or full broom swat arc (shared by sim, 3D telegraphs, and debug view).
  * When `blockers` are given, solid furniture / cupboard faces between the strike origin and the point block the hit.
  */
 export function pointInAttackZone(
@@ -187,6 +195,33 @@ export function pointInAttackZone(
     }
   }
   return !blockers || !segmentBlocked(attackPos, point, blockers);
+}
+
+/**
+ * Progressive broom hit test for the angular slice swept as strike progress advances from `uFrom` to `uTo` (0..1).
+ * Preserves range, full-arc bounds, and solid-cover occlusion from `pointInAttackZone`.
+ */
+export function pointInBroomSweepSlice(
+  attackPos: Vec2,
+  attackYaw: number,
+  uFrom: number,
+  uTo: number,
+  point: Vec2,
+  blockers?: readonly Rect[],
+): boolean {
+  if (!pointInAttackZone('broom', attackPos, attackYaw, point, blockers)) return false;
+  const dx = point.x - attackPos.x;
+  const dz = point.z - attackPos.z;
+  const d = Math.hypot(dx, dz);
+  const a0 = Math.min(uFrom, uTo);
+  const a1 = Math.max(uFrom, uTo);
+  if (d <= 0.35) {
+    return a0 <= 0.55 && a1 >= 0.35;
+  }
+  const lo = Math.max(-CHASE.broomHalfAngle, broomSweepAngleAt(a0) - BROOM_SWEEP_HALF_ARC);
+  const hi = Math.min(CHASE.broomHalfAngle, broomSweepAngleAt(a1) + BROOM_SWEEP_HALF_ARC);
+  const relAng = wrapAngle(Math.atan2(dz, dx) - attackYaw);
+  return relAng >= lo && relAng <= hi;
 }
 
 // ---------------------------------------------------------------------------

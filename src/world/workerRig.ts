@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CHASE, VISION, WORKER_VISUAL, type Vec2 } from '../config';
 import { getLevel } from '../sim/level';
 import { type SimEvent, type SimState, workerVisionFor } from '../sim/sim';
-import { cachedAttackFan, cachedVisibilityFan } from '../sim/worker';
+import { broomSweepAngleAt, cachedAttackFan, cachedVisibilityFan } from '../sim/worker';
 
 export const BROOM_FAN_RAYS = 48;
 export const STOMP_FAN_RAYS = 64;
@@ -497,11 +497,12 @@ export class WorkerRig {
           this.broomOutlineMat.opacity = 0.68 + Math.sin(time * 28) * 0.22;
           this.broomFillMat.opacity = 0.22 + k * 0.32;
         } else if (a.mode === 'strike') {
-          const sweepPhi = -CHASE.broomHalfAngle + progress * (CHASE.broomHalfAngle * 2.04);
+          const sweepU = a.sweepProgress;
+          const sweepPhi = broomSweepAngleAt(sweepU);
           const hx = Math.cos(sweepPhi) * rSweep;
           const hz = Math.sin(sweepPhi) * rSweep;
           this.upperBody.rotation.z = -0.24;
-          this.poseBroom(hx, 0.35, hz, 1.7, 10.0, -0.6 + progress * 1.4, -sweepPhi, -0.12);
+          this.poseBroom(hx, 0.35, hz, 1.7, 10.0, -0.6 + sweepU * 1.4, -sweepPhi, -0.12);
           this.broomOutlineMat.opacity = 1;
           this.broomFillMat.opacity = 0.58;
         } else {

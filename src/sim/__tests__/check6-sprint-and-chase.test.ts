@@ -4,7 +4,7 @@ import { KeyState } from '../../ui/input';
 import { pointInRect } from '../geometry';
 import { getLevel } from '../level';
 import { Simulation, ratInCover } from '../sim';
-import { broomSweepFan, pointInAttackZone } from '../worker';
+import { broomSweepFan, pointInAttackZone, pointInBroomSweepSlice } from '../worker';
 import { type Log, drive, fetchHeelIntoBreadPocket, step, stepN, waitUntil } from './helpers';
 
 function pointInPolygon(p: Vec2, poly: Vec2[]): boolean {
@@ -260,5 +260,75 @@ describe('Build check 6: rat sprint/scuttle, realistic worker chase, stomp/broom
     expect(hits).toBeGreaterThan(0);
     expect(misses).toBeGreaterThan(0);
     expect(mismatches).toBe(0);
+  });
+
+  it('broom tests each part of the arc progressively as the sweep moves, keeping solid-cover protection', () => {
+    const level = getLevel();
+    // 1. Pure slice math: starting side (-50 deg) hits early, far edge (+50 deg) hits only late, cover stays blocked
+    const origin: Vec2 = { x: 0, z: 10.0 };
+    const yaw = 0; // facing +x; starting side is -z (-58 deg), far side is +z (+58 deg)
+    const r = 3.0;
+    const startEdge: Vec2 = { x: origin.x + Math.cos(-0.87) * r, z: origin.z + Math.sin(-0.87) * r }; // ~-50 deg
+    const farEdge: Vec2 = { x: origin.x + Math.cos(0.87) * r, z: origin.z + Math.sin(0.87) * r }; // ~+50 deg
+
+    expect(pointInBroomSweepSlice(origin, yaw, 0, 0.15, startEdge, level.sightBlockers)).toBe(true);
+    expect(pointInBroomSweepSlice(origin, yaw, 0.85, 1.0, startEdge, level.sightBlockers)).toBe(false);
+
+    expect(pointInBroomSweepSlice(origin, yaw, 0, 0.15, farEdge, level.sightBlockers)).toBe(false);
+    expect(pointInBroomSweepSlice(origin, yaw, 0.4, 0.55, farEdge, level.sightBlockers)).toBe(false);
+    expect(pointInBroomSweepSlice(origin, yaw, 0.85, 1.0, farEdge, level.sightBlockers)).toBe(true);
+
+    // Solid cupboard corner stays blocked across the full sweep (0 -> 1)
+    const cornerOrigin: Vec2 = { x: 9.1, z: 8.0 };
+    const behindCorner: Vec2 = { x: 10.3, z: 6.5 };
+    expect(pointInBroomSweepSlice(cornerOrigin, -Math.PI / 4, 0, 1, behindCorner, level.sightBlockers)).toBe(false);
+
+    // 2. Live Simulation: rat at far edge (+50 deg) is NOT caught when strike starts on the starting side (-58 deg)
+    const setupBroomStrike = () => {
+      const sim = new Simulation();
+      const a = sim.state.alert;
+      sim.state.worker = { ...sim.state.worker, pos: { x: 0, z: 9.5 }, yaw: 0 };
+      a.mode = 'windup';
+      a.attackKind = 'broom';
+      a.attackPos = { x: 0, z: 9.5 };
+      a.attackYaw = 0;
+      a.attackHit = false;
+      a.sweepProgress = 0;
+      a.timer = SIM.dt; // 1 tick left in windup
+      a.duration = CHASE.broomWindup;
+      // Place rat at far edge (+50 deg, dist 3.0) in open floor
+      sim.state.rat.pos = { x: Math.cos(0.87) * 3.0, z: 9.5 + Math.sin(0.87) * 3.0 };
+      return sim;
+    };
+
+    // Case A: rat stands still at far edge -> NOT caught at start of strike, caught only once sweep reaches far edge
+    const simHold = setupBroomStrike();
+    const logHold: Log = [];
+    step(simHold, {}, logHold); // ends windup -> enters strike at sweepProgress = 0
+    expect(simHold.state.alert.mode).toBe('strike');
+    expect(simHold.state.alert.sweepProgress).toBe(0);
+    expect(simHold.state.detections).toBe(0);
+    // First 3 ticks of strike (u <= ~0.36): broom is still on starting side -> rat at far edge MUST NOT be caught yet!
+    stepN(simHold, 3, {}, logHold);
+    expect(simHold.state.detections).toBe(0);
+    expect(simHold.state.alert.caughtTimer).toBe(0);
+    // Continue remaining strike ticks -> broom reaches far edge and catches the rat
+    stepN(simHold, 8, {}, logHold);
+    expect(simHold.state.detections).toBe(1);
+    expect(simHold.state.alert.sweepProgress).toBeGreaterThan(0.75);
+    expect(logHold.some((e) => e.type === 'caught' && e.kind === 'broom')).toBe(true);
+
+    // Case B: rat at far edge sprints further past +58 deg as strike starts -> escapes cleanly before broom arrives!
+    const simEscape = setupBroomStrike();
+    const logEscape: Log = [];
+    step(simEscape, {}, logEscape); // enters strike
+    expect(simEscape.state.alert.mode).toBe('strike');
+    // Sprint straight +z (out past the +58 deg far edge) for the entire strike duration
+    stepN(simEscape, 12, { move: { x: 0, z: 1 }, sprint: true }, logEscape);
+    expect(simEscape.state.detections).toBe(0);
+    expect(simEscape.state.alert.mode).toBe('recover');
+    const missEvt = logEscape.find((e) => e.type === 'attackStrike');
+    expect(missEvt && missEvt.type === 'attackStrike' && missEvt.kind).toBe('broom');
+    expect(missEvt && missEvt.type === 'attackStrike' && missEvt.hit).toBe(false);
   });
 });
