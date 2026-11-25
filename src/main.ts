@@ -9,6 +9,7 @@ import { Hud } from './ui/hud';
 import { KeyState } from './ui/input';
 import { BreadRig, FamilyRig, RatRig } from './world/actors';
 import { buildKitchen } from './world/kitchen';
+import { createKitchenTextures } from './world/textures';
 import { WorkerRig } from './world/workerRig';
 
 const app = document.getElementById('app') as HTMLDivElement;
@@ -27,11 +28,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
-const kitchen = buildKitchen(scene);
-const ratRig = new RatRig(scene);
-const breadRig = new BreadRig(scene);
-const familyRig = new FamilyRig(scene);
-const workerRig = new WorkerRig(scene);
+const textures = createKitchenTextures();
+const kitchen = buildKitchen(scene, textures);
+const ratRig = new RatRig(scene, textures);
+const breadRig = new BreadRig(scene, textures);
+const familyRig = new FamilyRig(scene, textures);
+const workerRig = new WorkerRig(scene, textures);
 
 const sim = new Simulation();
 sim.setPaused(true);

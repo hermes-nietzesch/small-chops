@@ -3,6 +3,7 @@ import { CHASE, VISION, WORKER_VISUAL, type Vec2 } from '../config';
 import { getLevel } from '../sim/level';
 import { type SimEvent, type SimState, workerVisionFor } from '../sim/sim';
 import { broomSweepAngleAt, cachedAttackFan, cachedVisibilityFan } from '../sim/worker';
+import type { KitchenTextures } from './textures';
 
 export const BROOM_FAN_RAYS = 48;
 export const STOMP_FAN_RAYS = 64;
@@ -99,13 +100,15 @@ export class WorkerRig {
   private readonly tmpMid = new THREE.Vector3();
   private readonly tmpWorld = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
-    // Fast Lambert materials for matte greybox surfaces (keeps 1080p frame time lean)
-    const bootLeather = new THREE.MeshLambertMaterial({ color: 0x261a14 });
-    const bootSole = new THREE.MeshLambertMaterial({ color: 0x120b08 });
-    const buckle = new THREE.MeshLambertMaterial({ color: 0xd9b052, emissive: 0x3a2a0a });
+  constructor(scene: THREE.Scene, tex: KitchenTextures) {
+    // Fast Lambert materials with crisp high-contrast boot & bristle separation for muted chases
+    const bootLeather = new THREE.MeshLambertMaterial({ map: tex.leatherBoot, color: 0xc2b2a4 });
+    const bootWelt = new THREE.MeshLambertMaterial({ color: 0x8f6642 });
+    const bootSole = new THREE.MeshLambertMaterial({ color: 0x160f0b });
+    const buckle = new THREE.MeshLambertMaterial({ color: 0xe6be5c, emissive: 0x45320c });
+    const stocking = new THREE.MeshLambertMaterial({ color: 0xc9beae });
     const trouser = new THREE.MeshLambertMaterial({ color: 0x3b3532 });
-    const apron = new THREE.MeshLambertMaterial({ color: 0x9b9282 });
+    const apron = new THREE.MeshLambertMaterial({ color: 0xb2a694 });
     const tunic = new THREE.MeshLambertMaterial({ color: 0x4d433b });
 
     const bl = WORKER_VISUAL.bootLength;
@@ -115,23 +118,33 @@ export class WorkerRig {
 
     const buildBoot = (side: -1 | 1): THREE.Group => {
       const g = new THREE.Group();
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(bl + 0.16, 0.26, bw + 0.12), bootSole);
-      sole.position.set(bl * 0.2, 0.13, 0);
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(bl + 0.18, 0.24, bw + 0.14), bootSole);
+      sole.position.set(bl * 0.2, 0.12, 0);
       sole.castShadow = true;
       g.add(sole);
-      const vamp = new THREE.Mesh(new THREE.BoxGeometry(bl, bh * 0.58, bw), bootLeather);
-      vamp.position.set(bl * 0.2, 0.26 + bh * 0.29, 0);
+      // Warm tan leather welt rim so boot sole silhouette pops against dark shadow floorboards
+      const welt = new THREE.Mesh(new THREE.BoxGeometry(bl + 0.22, 0.1, bw + 0.16), bootWelt);
+      welt.position.set(bl * 0.2, 0.28, 0);
+      g.add(welt);
+      const vamp = new THREE.Mesh(new THREE.BoxGeometry(bl, bh * 0.56, bw), bootLeather);
+      vamp.position.set(bl * 0.2, 0.32 + bh * 0.28, 0);
       vamp.castShadow = true;
       g.add(vamp);
-      const cuff = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.05, bh * 1.25, bw * 1.02), bootLeather);
-      cuff.position.set(-bl * 0.15, bh * 0.9, 0);
+      const cuff = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.06, bh * 1.25, bw * 1.04), bootLeather);
+      cuff.position.set(-bl * 0.15, bh * 0.94, 0);
       cuff.castShadow = true;
       g.add(cuff);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, bw * 0.66), buckle);
-      b.position.set(bl * 0.34, bh * 0.66, 0);
+      const turnDown = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.16, 0.34, bw * 1.14), bootWelt);
+      turnDown.position.set(-bl * 0.15, bh * 1.56, 0);
+      g.add(turnDown);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, bw * 0.7), buckle);
+      b.position.set(bl * 0.36, bh * 0.68, 0);
       g.add(b);
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.95, 10.5, bw * 0.95), trouser);
-      leg.position.set(-bl * 0.15, bh + 5.2, 0);
+      const sock = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.88, 3.2, bw * 0.88), stocking);
+      sock.position.set(-bl * 0.15, bh + 1.6, 0);
+      g.add(sock);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.96, 7.6, bw * 0.96), trouser);
+      leg.position.set(-bl * 0.15, bh + 6.7, 0);
       leg.castShadow = true;
       g.add(leg);
       g.position.set(0, 0, side * halfStance);
@@ -170,20 +183,24 @@ export class WorkerRig {
 
     this.root.add(this.upperBody);
 
-    // Kitchen broom (wide pale straw bristles + wooden cap + dynamic handle connecting head to worker's hand)
+    // Kitchen broom (high-contrast fanned pale straw bristles + iron ferrule + walnut shaft)
     const handleMat = new THREE.MeshLambertMaterial({ color: 0x6b4728 });
-    const capMat = new THREE.MeshLambertMaterial({ color: 0x52341c });
-    const bristleMat = new THREE.MeshLambertMaterial({ color: 0xe2c782, emissive: 0x261d0b });
-    const bandMat = new THREE.MeshLambertMaterial({ color: 0x8f6b32 });
+    const capMat = new THREE.MeshLambertMaterial({ color: 0x452a16 });
+    const bristleMat = new THREE.MeshLambertMaterial({ color: 0xedd38e, emissive: 0x36280c });
+    const bristleTipMat = new THREE.MeshLambertMaterial({ color: 0xf7e3a8, emissive: 0x3d2e10 });
+    const bandMat = new THREE.MeshLambertMaterial({ color: 0x2c2e33 });
 
-    // Wide along local X (radial along sweep arc), thin along local Z (sweep travel direction)
-    const bristles = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.78, 0.56), bristleMat);
-    bristles.position.set(0, 0, 0);
+    const bristles = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.62, 0.56), bristleMat);
+    bristles.position.set(0, 0.08, 0);
     bristles.castShadow = true;
     this.broomHeadGroup.add(bristles);
 
+    const bristleTips = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.24, 0.62), bristleTipMat);
+    bristleTips.position.set(0, -0.24, 0);
+    this.broomHeadGroup.add(bristleTips);
+
     const band = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.16, 0.6), bandMat);
-    band.position.set(0, 0.14, 0);
+    band.position.set(0, 0.24, 0);
     this.broomHeadGroup.add(band);
 
     const cap = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.28, 0.52), capMat);
