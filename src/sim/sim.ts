@@ -158,6 +158,54 @@ export const RAT_SHAPE: readonly LocalCircle[] = [{ along: 0, across: 0, radius:
 export const foodShape = (p: Portion) => (p === 'heel' ? HEEL_SHAPE : PIECE_SHAPE);
 export const linkLength = (p: Portion) => (p === 'heel' ? heelLinkLength : pieceLinkLength);
 
+/** Distance ahead of the rat center where a mouth-held torn piece rides in the sim. */
+export const PIECE_MOUTH_OFFSET = 0.72;
+
+/**
+ * World-space point on the bread heel's outer crust/edge nearest to `ratPos`.
+ * Shared by simulation heading/pickup and 3D RatRig bite-contact alignment.
+ */
+export function heelBitePoint(ratPos: Vec2, foodPos: Vec2, foodYaw: number): Vec2 {
+  const dx = ratPos.x - foodPos.x;
+  const dz = ratPos.z - foodPos.z;
+  const cs = Math.cos(foodYaw);
+  const sn = Math.sin(foodYaw);
+  const lx = dx * cs + dz * sn;
+  const lz = -dx * sn + dz * cs;
+
+  let bx: number;
+  let bz: number;
+  if (lx >= 0.44 && Math.abs(lz) <= 0.88) {
+    bx = 0.51;
+    bz = Math.max(-0.76, Math.min(0.76, lz));
+  } else {
+    const rx = 0.58;
+    const rz = 0.94;
+    const ex = lx / rx;
+    const ez = lz / rz;
+    const len = Math.hypot(ex, ez);
+    if (len > 1e-5) {
+      bx = Math.min(0.51, (ex / len) * rx);
+      bz = (ez / len) * rz;
+    } else {
+      bx = 0.51;
+      bz = 0;
+    }
+  }
+  return {
+    x: foodPos.x + bx * cs - bz * sn,
+    z: foodPos.z + bx * sn + bz * cs,
+  };
+}
+
+function mouthPiecePos(ratPos: Vec2, heading: number, statics: ReturnType<typeof getLevel>['statics']): Vec2 {
+  const target = {
+    x: ratPos.x + Math.cos(heading) * PIECE_MOUTH_OFFSET,
+    z: ratPos.z + Math.sin(heading) * PIECE_MOUTH_OFFSET,
+  };
+  return resolvePenetration({ pos: target, yaw: heading }, PIECE_SHAPE, statics).pos;
+}
+
 const cloneV = (p: Vec2): Vec2 => ({ x: p.x, z: p.z });
 const cloneFood = (f: FoodState): FoodState => ({ portion: f.portion, pos: cloneV(f.pos), yaw: f.yaw, held: f.held });
 const cloneRem = (r: RemainderState): RemainderState => (r ? { pos: cloneV(r.pos), yaw: r.yaw } : null);
@@ -469,12 +517,56 @@ export class Simulation {
         pending = 'drop';
       } else if (canPickUp(s)) {
         s.food.held = true;
+        if (s.food.portion === 'heel') {
+          // If the rat is standing inside/on top of the loaf, step back cleanly to its nearest edge first
+          const fromFood = { x: s.rat.pos.x - s.food.pos.x, z: s.rat.pos.z - s.food.pos.z };
+          const dCenter = Math.hypot(fromFood.x, fromFood.z);
+          const minCenterDist = heelLinkLength * 0.94;
+          if (dCenter < minCenterDist) {
+            const outDir =
+              dCenter > 1e-4
+                ? { x: fromFood.x / dCenter, z: fromFood.z / dCenter }
+                : { x: -Math.cos(s.rat.heading), z: -Math.sin(s.rat.heading) };
+            const pushOut = minCenterDist - dCenter;
+            s.rat.pos = sweepBody(
+              { pos: s.rat.pos, yaw: 0 },
+              RAT_SHAPE,
+              { x: outDir.x * pushOut, z: outDir.z * pushOut },
+              level.statics,
+            ).pos;
+          }
+          const bite = heelBitePoint(s.rat.pos, s.food.pos, s.food.yaw);
+          const toBite = { x: bite.x - s.rat.pos.x, z: bite.z - s.rat.pos.z };
+          const dBite = Math.hypot(toBite.x, toBite.z);
+          if (dBite > 1e-5) {
+            s.rat.heading = angleOf(toBite);
+            // Step snout cleanly up against the nearest crust edge when picking up from reach distance
+            const targetBiteDist = 0.86;
+            if (dBite > targetBiteDist + 0.04) {
+              const stepAmt = dBite - targetBiteDist;
+              const u = { x: toBite.x / dBite, z: toBite.z / dBite };
+              s.rat.pos = sweepBody(
+                { pos: s.rat.pos, yaw: 0 },
+                RAT_SHAPE,
+                { x: u.x * stepAmt, z: u.z * stepAmt },
+                level.statics,
+              ).pos;
+            }
+          }
+          s.linkDistance = dist(s.rat.pos, s.food.pos);
+        } else {
+          const toPiece = { x: s.food.pos.x - s.rat.pos.x, z: s.food.pos.z - s.rat.pos.z };
+          if (Math.hypot(toPiece.x, toPiece.z) > 1e-5) s.rat.heading = angleOf(toPiece);
+          s.food.yaw = s.rat.heading;
+          s.food.pos = mouthPiecePos(s.rat.pos, s.rat.heading, level.statics);
+          s.linkDistance = dist(s.rat.pos, s.food.pos);
+        }
         s.events.push({ type: 'pickup', portion: s.food.portion });
         pending = 'pickup';
       }
     }
 
-    // 2. Rat movement + Sprint/Stamina (swept rat collider, then drag link with separation cap).
+    // 2. Rat movement + Sprint/Stamina (swept rat collider, then portion-specific handling).
     let mx = input.move.x;
     let mz = input.move.z;
     const ml = Math.hypot(mx, mz);
@@ -509,21 +601,27 @@ export class Simulation {
     const carry = s.food.held ? CARRY_SPEED[s.food.portion] : CARRY_SPEED.empty;
     const speed = SIM.ratSpeed * carry * (s.rat.sprinting ? sprintMultiplier(s) : 1);
     const before = s.rat.pos;
+    const holdingHeel = s.food.held && s.food.portion === 'heel';
+    const holdingPiece = s.food.held && s.food.portion === 'piece';
+
     if (moving) {
       const res = sweepBody({ pos: s.rat.pos, yaw: 0 }, RAT_SHAPE, { x: mx * speed * dt, z: mz * speed * dt }, level.statics);
       s.rat.pos = res.pos;
-      s.rat.heading = approachAngle(s.rat.heading, Math.atan2(mz, mx), SIM.ratTurnRate * (s.rat.sprinting ? 1.25 : 1) * dt);
+      if (!holdingHeel) {
+        s.rat.heading = approachAngle(s.rat.heading, Math.atan2(mz, mx), SIM.ratTurnRate * (s.rat.sprinting ? 1.25 : 1) * dt);
+      }
     }
     s.rat.moving = moving;
 
-    if (s.food.held) {
-      const shape = foodShape(s.food.portion);
-      const link = linkLength(s.food.portion);
+    if (holdingHeel) {
+      const shape = HEEL_SHAPE;
+      const link = heelLinkLength;
       const cap = link + DRAG.maxStretch;
       let d = dist(s.rat.pos, s.food.pos);
-      // The food only moves when the rat pulls it (stationary snag stays perfectly still).
+      // The heel slides along the floor and pivots around corners when pulled (stationary snag stays still).
       if (d > link && (moving || d > cap)) {
-        s.food.yaw = angleOf({ x: s.rat.pos.x - s.food.pos.x, z: s.rat.pos.z - s.food.pos.z });
+        const pullYaw = angleOf({ x: s.rat.pos.x - s.food.pos.x, z: s.rat.pos.z - s.food.pos.z });
+        s.food.yaw = approachAngle(s.food.yaw, pullYaw, 11 * dt);
         s.food.pos = resolvePenetration({ pos: s.food.pos, yaw: s.food.yaw }, shape, level.statics).pos;
         const u = norm({ x: s.food.pos.x - s.rat.pos.x, z: s.food.pos.z - s.rat.pos.z });
         const desired = { x: s.rat.pos.x + u.x * link, z: s.rat.pos.z + u.z * link };
@@ -542,8 +640,20 @@ export class Simulation {
         s.rat.pos = sweepBody({ pos: s.rat.pos, yaw: 0 }, RAT_SHAPE, { x: target.x - s.rat.pos.x, z: target.z - s.rat.pos.z }, level.statics).pos;
         d = dist(s.rat.pos, s.food.pos);
       }
+      // Keep the rat facing the bread's bite point so it braces and backs up tail-first
+      const bite = heelBitePoint(s.rat.pos, s.food.pos, s.food.yaw);
+      const toBite = { x: bite.x - s.rat.pos.x, z: bite.z - s.rat.pos.z };
+      if (Math.hypot(toBite.x, toBite.z) > 1e-5) {
+        s.rat.heading = approachAngle(s.rat.heading, angleOf(toBite), SIM.ratTurnRate * 1.8 * dt);
+      }
       s.linkDistance = d;
       s.taut = d >= link + DRAG.maxStretch * 0.5;
+    } else if (holdingPiece) {
+      // Torn piece is lifted between the rat's teeth as it runs forward
+      s.food.yaw = s.rat.heading;
+      s.food.pos = mouthPiecePos(s.rat.pos, s.rat.heading, level.statics);
+      s.linkDistance = dist(s.rat.pos, s.food.pos);
+      s.taut = false;
     } else {
       s.linkDistance = dist(s.rat.pos, s.food.pos);
       s.taut = false;
@@ -583,10 +693,9 @@ export class Simulation {
       if (s.tear.progress >= TEAR.holdDuration - 1e-6) {
         const remPos = cloneV(s.food.pos);
         s.remainder = { pos: remPos, yaw: s.food.yaw };
-        const u = norm({ x: s.food.pos.x - s.rat.pos.x, z: s.food.pos.z - s.rat.pos.z });
         s.food.portion = 'piece';
-        const p = { x: s.rat.pos.x + u.x * pieceLinkLength, z: s.rat.pos.z + u.z * pieceLinkLength };
-        s.food.pos = resolvePenetration({ pos: p, yaw: s.food.yaw }, PIECE_SHAPE, level.statics).pos;
+        s.food.yaw = s.rat.heading;
+        s.food.pos = mouthPiecePos(s.rat.pos, s.rat.heading, level.statics);
         s.tear = { progress: 0, blocked: true, crumbTimer: 0 };
         s.snagThroat = null;
         s.linkDistance = dist(s.rat.pos, s.food.pos);

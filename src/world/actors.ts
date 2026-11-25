@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CLEARANCE, ROOM, type Vec2 } from '../config';
-import type { Portion, SimEvent, SimState } from '../sim/sim';
+import { heelBitePoint, type Portion, type SimEvent, type SimState } from '../sim/sim';
 import type { KitchenTextures } from './textures';
 
 // ---------------------------------------------------------------------------
@@ -181,6 +181,10 @@ export class RatRig {
   private readonly dustMat = new THREE.MeshBasicMaterial({ color: 0xc2b29b, transparent: true, opacity: 0.55, depthWrite: false });
   private readonly dust: DustPuff[] = [];
   private dustCooldown = 0;
+  private prevPos: Vec2 = { x: 0, z: 0 };
+  private hasPrevPos = false;
+  private walkCycle = 0;
+  private readonly mouthWorld = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, tex: KitchenTextures) {
     this.rig = createRatMesh(tex, 1.0, 0xc2a88e, 0xdca599);
@@ -191,6 +195,12 @@ export class RatRig {
   clearDust() {
     for (const d of this.dust) this.dustGroup.remove(d.mesh);
     this.dust.length = 0;
+    this.hasPrevPos = false;
+  }
+
+  getMouthWorldPos(): THREE.Vector3 {
+    this.rig.root.updateMatrixWorld(true);
+    return this.rig.head.localToWorld(this.mouthWorld.set(0.5, -0.06, 0));
   }
 
   private spawnDust(pos: Vec2, heading: number) {
@@ -217,45 +227,90 @@ export class RatRig {
     this.rig.root.position.set(r.pos.x, 0, r.pos.z);
     this.rig.root.rotation.y = -r.heading;
 
+    let stepDist = 0;
+    let moveDot = 1;
+    if (this.hasPrevPos) {
+      const dx = r.pos.x - this.prevPos.x;
+      const dz = r.pos.z - this.prevPos.z;
+      stepDist = Math.hypot(dx, dz);
+      if (stepDist > 1e-5) {
+        moveDot = (dx * Math.cos(r.heading) + dz * Math.sin(r.heading)) / stepDist;
+      }
+    }
+    this.prevPos = { x: r.pos.x, z: r.pos.z };
+    this.hasPrevPos = true;
+
     if (state.alert.caughtTimer > 0) {
       this.rig.body.scale.set(1.22, 0.45, 1.28);
-      this.rig.body.position.y = 0;
+      this.rig.body.position.set(0, 0, 0);
       this.rig.body.rotation.z = Math.sin(time * 60) * 0.14;
       this.updateDust(dt);
       return;
     }
 
+    const holdingHeel = state.food.held && state.food.portion === 'heel';
+    const holdingPiece = state.food.held && state.food.portion === 'piece';
     const sprinting = r.sprinting && r.moving;
-    const stride = r.distance * (sprinting ? 5.6 : 4.2);
     const movingAmt = Math.min(1, r.speed / 2.2);
 
-    this.rig.body.scale.set(sprinting ? 1.12 : 1, sprinting ? 0.86 : 1, sprinting ? 0.94 : 1);
-    const bob = Math.abs(Math.sin(stride)) * (sprinting ? 0.13 : 0.09) * movingAmt;
-    const tearShake = state.tear.progress > 0 ? Math.sin(time * 38) * 0.05 : 0;
-    this.rig.body.position.y = bob;
-    this.rig.body.position.x = state.taut ? 0.05 : sprinting ? 0.08 : 0;
-    this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * (sprinting ? 0.09 : 0.05);
+    const cycleFreq = holdingHeel ? 6.2 : sprinting ? 5.6 : 4.2;
+    const stepSign = holdingHeel && moveDot < -0.15 ? -1 : 1;
+    this.walkCycle += stepDist * cycleFreq * stepSign;
+    const stride = this.walkCycle;
 
-    this.rig.head.rotation.z =
-      state.tear.progress > 0
-        ? -0.22 + Math.sin(time * 32) * 0.16
-        : sprinting
-          ? -0.08 + Math.sin(stride * 2) * 0.06
-          : Math.sin(time * 3.1) * 0.04;
-    this.rig.head.rotation.y = tearShake * 3;
+    if (holdingHeel) {
+      // Bite locked onto nearest crust edge; braced low posture & short backward steps
+      const bite = heelBitePoint(r.pos, state.food.pos, state.food.yaw);
+      const biteDist = Math.hypot(bite.x - r.pos.x, bite.z - r.pos.z);
+      const gripOffsetX = Math.max(-0.22, Math.min(0.28, biteDist - 0.9));
+      const heave = Math.sin(stride * 2) * 0.022 * movingAmt;
+      const tearJitter = state.tear.progress > 0 ? Math.sin(time * 38) * 0.05 : 0;
 
-    this.rig.paws.forEach((p, idx) => {
-      const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
-      const baseX = idx < 2 ? 0.3 : -0.34;
-      const reach = sprinting ? 0.24 : 0.17;
-      p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
-      p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.14 : 0.1) * movingAmt;
-    });
+      this.rig.body.scale.set(state.taut ? 1.05 : 1.0, 0.91, 1.05);
+      this.rig.body.position.set(gripOffsetX + heave, 0.01 + Math.abs(Math.sin(stride)) * 0.035 * movingAmt, 0);
+      this.rig.body.rotation.z = 0.065 + movingAmt * Math.sin(stride * 2) * 0.03;
 
-    this.rig.tail.forEach((joint, i) => {
-      const amp = (0.045 + i * 0.022) * (0.35 + movingAmt * (sprinting ? 1.15 : 0.8));
-      joint.rotation.y = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.65 + time * 1.4) * amp;
-    });
+      this.rig.head.rotation.z =
+        state.tear.progress > 0 ? -0.26 + Math.sin(time * 32) * 0.14 : -0.22 - (state.taut ? 0.04 : 0);
+      this.rig.head.rotation.y = tearJitter * 2.8;
+
+      this.rig.paws.forEach((p, idx) => {
+        const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
+        const baseX = idx < 2 ? 0.3 : -0.34;
+        p.position.x = baseX + Math.sin(phase) * 0.125 * movingAmt;
+        p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * 0.06 * movingAmt;
+      });
+
+      this.rig.tail.forEach((joint, i) => {
+        const amp = (0.03 + i * 0.016) * (0.25 + movingAmt * 0.65);
+        joint.rotation.y = Math.sin(stride * 0.85 - i * 0.65 + time * 1.4) * amp;
+      });
+    } else {
+      // Free scurrying or carrying the torn piece lifted forward between the teeth
+      this.rig.body.scale.set(sprinting ? 1.12 : 1, sprinting ? 0.86 : 1, sprinting ? 0.94 : 1);
+      const bob = Math.abs(Math.sin(stride)) * (sprinting ? 0.13 : 0.09) * movingAmt;
+      this.rig.body.position.set(sprinting ? 0.08 : 0, bob, 0);
+      this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * (sprinting ? 0.09 : 0.05);
+
+      const liftBase = holdingPiece ? 0.11 : 0;
+      this.rig.head.rotation.z = sprinting
+        ? liftBase - 0.05 + Math.sin(stride * 2) * 0.05
+        : liftBase + Math.sin(time * 3.1) * 0.04;
+      this.rig.head.rotation.y = 0;
+
+      this.rig.paws.forEach((p, idx) => {
+        const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
+        const baseX = idx < 2 ? 0.3 : -0.34;
+        const reach = sprinting ? 0.24 : 0.17;
+        p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
+        p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.14 : 0.1) * movingAmt;
+      });
+
+      this.rig.tail.forEach((joint, i) => {
+        const amp = (0.045 + i * 0.022) * (0.35 + movingAmt * (sprinting ? 1.15 : 0.8));
+        joint.rotation.y = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.65 + time * 1.4) * amp;
+      });
+    }
 
     if (sprinting && dt > 0) {
       this.dustCooldown -= dt;
@@ -537,16 +592,35 @@ export class BreadRig {
     }
   }
 
-  update(state: SimState, dt: number, time: number, hidePieceForSharing = false) {
+  update(
+    state: SimState,
+    dt: number,
+    time: number,
+    hidePieceForSharing = false,
+    ratMouthPos?: THREE.Vector3,
+  ) {
     const f = state.food;
     const isHeel = f.portion === 'heel';
     this.heelMesh.visible = isHeel;
     this.pieceMesh.visible = !isHeel && !hidePieceForSharing;
 
-    const active = isHeel ? this.heelMesh : this.pieceMesh;
-    const jitter = state.tear.progress > 0 ? Math.sin(time * 42) * 0.06 : 0;
-    active.position.set(f.pos.x + jitter, 0, f.pos.z);
-    active.rotation.y = -f.yaw;
+    if (isHeel) {
+      const jitter = state.tear.progress > 0 ? Math.sin(time * 42) * 0.05 : 0;
+      this.heelMesh.position.set(f.pos.x + jitter, 0, f.pos.z);
+      this.heelMesh.rotation.set(0, -f.yaw, 0);
+    } else if (f.held && ratMouthPos) {
+      // Torn piece lifted cleanly between the rat's teeth while scurrying forward
+      const h = state.rat.heading;
+      this.pieceMesh.position.set(
+        ratMouthPos.x + Math.cos(h) * 0.2,
+        Math.max(0.18, ratMouthPos.y - 0.1),
+        ratMouthPos.z + Math.sin(h) * 0.2,
+      );
+      this.pieceMesh.rotation.set(0, -h, 0.12);
+    } else {
+      this.pieceMesh.position.set(f.pos.x, 0, f.pos.z);
+      this.pieceMesh.rotation.set(0, -f.yaw, 0);
+    }
 
     if (state.remainder) {
       this.remainderMesh.visible = true;

@@ -304,7 +304,7 @@ function frame(now: number) {
   kitchen.update(visualTime);
   const hidePieceForSharing = familyRig.update(sim.state, animDt, visualTime);
   ratRig.update(sim.state, visualTime, animDt);
-  breadRig.update(sim.state, animDt, visualTime, hidePieceForSharing);
+  breadRig.update(sim.state, animDt, visualTime, hidePieceForSharing, ratRig.getMouthWorldPos());
   workerRig.update(sim.state, visualTime, animDt);
   followCam.update(sim.state.rat.pos, rawDt, false, sim.state.rat.sprinting);
 
