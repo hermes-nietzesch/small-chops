@@ -9,13 +9,13 @@ import type { KitchenTextures } from './textures';
 function createRatMesh(
   tex: KitchenTextures,
   scale = 1,
-  furHex = 0x8f8276,
-  earHex = 0xc7958b,
+  furHex = 0xb89d84,
+  earHex = 0xdba498,
 ): {
   root: THREE.Group;
   body: THREE.Group;
   head: THREE.Group;
-  tail: THREE.Mesh[];
+  tail: THREE.Object3D[];
   paws: THREE.Mesh[];
 } {
   const root = new THREE.Group();
@@ -23,89 +23,149 @@ function createRatMesh(
   root.add(body);
 
   const fur = new THREE.MeshLambertMaterial({ map: tex.ratFur, color: furHex });
-  const belly = new THREE.MeshLambertMaterial({ color: 0xa6998c });
+  const belly = new THREE.MeshLambertMaterial({ color: 0xd9c6b0 });
   const skin = new THREE.MeshLambertMaterial({ color: earHex });
-  const eyeMat = new THREE.MeshLambertMaterial({ color: 0x100e0d, emissive: 0x1a1512 });
-  const whiskerMat = new THREE.MeshBasicMaterial({ color: 0xddd2c4 });
+  const innerEar = new THREE.MeshLambertMaterial({ color: 0xe69890 });
+  const eyeMat = new THREE.MeshLambertMaterial({ color: 0x100d0c, emissive: 0x221914 });
+  const whiskerMat = new THREE.MeshBasicMaterial({ color: 0xf4eadb });
 
-  // Torso + tapered rounded haunches
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.54, 0.68), fur);
-  torso.position.set(0.02, 0.42, 0);
+  // Rotate base sphere +90deg around Z so UV/normal seam sits underneath against the floor (invisible from behind!)
+  const torsoGeo = new THREE.SphereGeometry(0.36, 16, 12);
+  torsoGeo.rotateZ(Math.PI / 2);
+  const torsoPos = torsoGeo.attributes.position;
+  for (let i = 0; i < torsoPos.count; i++) {
+    const x = torsoPos.getX(i);
+    const y = torsoPos.getY(i);
+    const z = torsoPos.getZ(i);
+    const t = (x + 0.36) / 0.72; // 0 = rump (-x), 1 = chest (+x)
+    const widthFactor = 1.06 - 0.36 * t * t;
+    const heightFactor = 0.88 - 0.16 * t;
+    const archY = y > 0 ? y * heightFactor + Math.sin(t * Math.PI) * 0.04 : y * 0.45;
+    torsoPos.setXYZ(i, x * 1.65, archY, z * widthFactor);
+  }
+  torsoGeo.computeVertexNormals();
+  const torso = new THREE.Mesh(torsoGeo, fur);
+  torso.position.set(-0.08, 0.28, 0);
   torso.castShadow = true;
   torso.receiveShadow = true;
   body.add(torso);
 
-  const rump = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.56, 0.74), fur);
-  rump.position.set(-0.34, 0.43, 0);
-  rump.castShadow = true;
-  body.add(rump);
+  // Tucked rounded hind thigh haunches for crisp rear silhouette
+  const haunchGeo = new THREE.SphereGeometry(0.21, 10, 8);
+  for (const s of [-1, 1]) {
+    const haunch = new THREE.Mesh(haunchGeo, fur);
+    haunch.scale.set(1.22, 0.92, 0.74);
+    haunch.position.set(-0.34, 0.24, s * 0.22);
+    haunch.rotation.y = s * -0.18;
+    haunch.castShadow = true;
+    body.add(haunch);
+  }
 
-  const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.56), fur);
-  shoulders.position.set(0.36, 0.39, 0);
+  // Slender shoulders + warm pale underbelly
+  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), fur);
+  shoulders.scale.set(1.12, 0.84, 0.82);
+  shoulders.position.set(0.32, 0.3, 0);
+  shoulders.castShadow = true;
   body.add(shoulders);
 
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.54), belly);
-  chest.position.set(0.18, 0.24, 0);
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), belly);
+  chest.scale.set(1.5, 0.46, 0.72);
+  chest.position.set(0.04, 0.17, 0);
   body.add(chest);
 
-  // Head + tapered snout + whiskers + ears + eyes
+  // Head + tapered conical muzzle + cupped rounded ears + whiskers
   const head = new THREE.Group();
-  head.position.set(0.52, 0.45, 0);
+  head.position.set(0.46, 0.39, 0);
   body.add(head);
 
-  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.48), fur);
-  skull.position.set(0.12, 0, 0);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), fur);
+  skull.scale.set(1.15, 0.88, 0.92);
+  skull.position.set(0.08, 0.01, 0);
   skull.castShadow = true;
   head.add(skull);
 
-  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.22, 0.28), fur);
-  snout.position.set(0.44, -0.05, 0);
+  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.17, 0.42, 10), fur);
+  snout.rotation.z = -Math.PI / 2 - 0.14;
+  snout.position.set(0.34, -0.05, 0);
   snout.castShadow = true;
   head.add(snout);
 
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.12), skin);
-  nose.position.set(0.62, -0.04, 0);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 6), skin);
+  nose.position.set(0.55, -0.08, 0);
   head.add(nose);
 
+  const earOuterGeo = new THREE.CylinderGeometry(0.145, 0.125, 0.036, 12);
+  const earInnerGeo = new THREE.CylinderGeometry(0.105, 0.09, 0.04, 10);
   for (const s of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.22), skin);
-    ear.position.set(-0.02, 0.24, s * 0.22);
-    ear.rotation.y = s * 0.35;
-    head.add(ear);
+    const earGroup = new THREE.Group();
+    earGroup.position.set(-0.02, 0.21, s * 0.21);
+    earGroup.rotation.set(s * 0.24, s * 0.42, -0.22);
 
-    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.09), eyeMat);
-    eye.position.set(0.31, 0.08, s * 0.21);
+    const earCup = new THREE.Mesh(earOuterGeo, fur);
+    earCup.rotation.z = Math.PI / 2;
+    earGroup.add(earCup);
+
+    const earInner = new THREE.Mesh(earInnerGeo, innerEar);
+    earInner.rotation.z = Math.PI / 2;
+    earInner.position.x = 0.008;
+    earGroup.add(earInner);
+    head.add(earGroup);
+
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 6), eyeMat);
+    eye.position.set(0.24, 0.065, s * 0.165);
     head.add(eye);
 
-    const whiskerA = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.3), whiskerMat);
-    whiskerA.position.set(0.48, -0.06, s * 0.23);
-    whiskerA.rotation.y = s * 0.24;
-    head.add(whiskerA);
+    for (const pitch of [-0.14, 0.08]) {
+      const whisker = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.01, 0.3, 5), whiskerMat);
+      whisker.rotation.x = s * (Math.PI / 2 - 0.25);
+      whisker.rotation.z = pitch;
+      whisker.position.set(0.43, -0.06 + pitch * 0.12, s * 0.2);
+      head.add(whisker);
+    }
   }
 
-  // Four paws
+  // Four tucked oval paws
   const paws: THREE.Mesh[] = [];
-  const pawPositions: [number, number][] = [
-    [0.32, -0.31],
-    [0.32, 0.31],
-    [-0.36, -0.35],
-    [-0.36, 0.35],
+  const pawGeo = new THREE.SphereGeometry(0.095, 8, 6);
+  const pawSpecs: [number, number, number][] = [
+    [0.3, -0.24, 1.35],
+    [0.3, 0.24, 1.35],
+    [-0.34, -0.29, 1.72],
+    [-0.34, 0.29, 1.72],
   ];
-  for (const [px, pz] of pawPositions) {
-    const paw = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.16), skin);
-    paw.position.set(px, 0.1, pz);
+  for (const [px, pz, lenScale] of pawSpecs) {
+    const paw = new THREE.Mesh(pawGeo, skin);
+    paw.scale.set(lenScale, 0.62, 0.92);
+    paw.position.set(px, 0.06, pz);
     paw.castShadow = true;
     body.add(paw);
     paws.push(paw);
   }
 
-  // Segmented tail
-  const tail: THREE.Mesh[] = [];
-  for (let i = 0; i < 4; i++) {
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1 - i * 0.014, 0.1 - i * 0.014), skin);
-    seg.position.set(-0.78 - i * 0.36, 0.22 - i * 0.03, 0);
-    body.add(seg);
-    tail.push(seg);
+  // Seamless articulated tapered tail using nested joint pivots (zero broken sticks when swaying!)
+  const tail: THREE.Object3D[] = [];
+  const segCount = 6;
+  const segLen = 0.25;
+  const jointPitchRest = [0.22, -0.09, -0.07, -0.03, -0.01, 0];
+  let parentJoint: THREE.Object3D = body;
+  for (let i = 0; i < segCount; i++) {
+    const joint = new THREE.Group();
+    joint.position.set(i === 0 ? -0.56 : -segLen * 0.92, i === 0 ? 0.17 : 0, 0);
+    joint.rotation.z = jointPitchRest[i];
+    parentJoint.add(joint);
+
+    const rBase = Math.max(0.015, 0.055 - i * 0.0072);
+    const rTip = Math.max(0.01, 0.048 - i * 0.007);
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(rBase * 0.98, 7, 5), skin);
+    joint.add(knuckle);
+
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(rTip, rBase, segLen, 8), skin);
+    seg.rotation.z = Math.PI / 2;
+    seg.position.set(-segLen * 0.5, 0, 0);
+    joint.add(seg);
+
+    tail.push(joint);
+    parentJoint = joint;
   }
 
   root.scale.setScalar(scale);
@@ -123,7 +183,7 @@ export class RatRig {
   private dustCooldown = 0;
 
   constructor(scene: THREE.Scene, tex: KitchenTextures) {
-    this.rig = createRatMesh(tex, 1.0, 0x998c80, 0xcc9a90);
+    this.rig = createRatMesh(tex, 1.0, 0xc2a88e, 0xdca599);
     scene.add(this.rig.root);
     scene.add(this.dustGroup);
   }
@@ -186,17 +246,15 @@ export class RatRig {
 
     this.rig.paws.forEach((p, idx) => {
       const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
-      const baseX = idx < 2 ? 0.32 : -0.36;
-      const reach = sprinting ? 0.25 : 0.18;
+      const baseX = idx < 2 ? 0.3 : -0.34;
+      const reach = sprinting ? 0.24 : 0.17;
       p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
-      p.position.y = 0.1 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.16 : 0.12) * movingAmt;
+      p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.14 : 0.1) * movingAmt;
     });
 
-    this.rig.tail.forEach((seg, i) => {
-      const amp = (0.06 + i * 0.055) * (0.35 + movingAmt * (sprinting ? 1.25 : 0.85));
-      const w = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.75 + time * 1.4) * amp;
-      seg.position.z = w;
-      seg.rotation.y = -w * 0.45;
+    this.rig.tail.forEach((joint, i) => {
+      const amp = (0.045 + i * 0.022) * (0.35 + movingAmt * (sprinting ? 1.15 : 0.8));
+      joint.rotation.y = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.65 + time * 1.4) * amp;
     });
 
     if (sprinting && dt > 0) {
@@ -228,89 +286,196 @@ export class RatRig {
 }
 
 // ---------------------------------------------------------------------------
-// Sculpted bread heel (dark toasted crust + bright pale interior), torn piece, & crumbs
+// Sculpted artisan bread heel (golden baked dome + pale crumb), torn piece, & crumbs
 // ---------------------------------------------------------------------------
-function createHeelGroup(tex: KitchenTextures, missingBite = false): THREE.Group {
-  const g = new THREE.Group();
-  const crust = new THREE.MeshLambertMaterial({ map: tex.breadCrust, color: 0xc89566 });
-  const crumb = new THREE.MeshLambertMaterial({ map: tex.breadCrumb, color: 0xfff5dc, emissive: 0x3b2f19 });
-
+function buildLoafHeelGeometries(missingBite: boolean): {
+  crustGeo: THREE.BufferGeometry;
+  crumbGeo: THREE.BufferGeometry;
+} {
+  const rings = 12;
+  const segs = 18;
   const depth = CLEARANCE.heelDepth; // 1.4 along local X
   const width = CLEARANCE.heelWidth; // 2.0 along local Z
-  const baseW = missingBite ? width * 0.72 : width;
-  const offsetZ = missingBite ? -width * 0.14 : 0;
+  const halfWidthMax = width * 0.49; // 0.98 -> stays cleanly within collision capsule width 2.0
+  const maxHeight = 0.66;
+  const cutZ = 0.24;
 
-  // Bright pale sliced crumb face facing +X (toward rat / front)
-  const crumbFace = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.56, 0.66, baseW * 0.88), crumb);
-  crumbFace.position.set(0.16, 0.34, offsetZ);
-  crumbFace.castShadow = true;
-  crumbFace.receiveShadow = true;
-  g.add(crumbFace);
+  const evalPoint = (u: number, theta: number): [number, number, number] => {
+    // Broad U-shaped cob heel curving seamlessly into a plump rounded crust nose at u = 1
+    const uClamped = Math.min(0.999, u);
+    const planProfile = Math.pow(Math.max(0.008, 1 - Math.pow(uClamped, 3.0)), 0.48);
+    const domeHeight = maxHeight * Math.pow(Math.max(0.015, 1 - Math.pow(uClamped, 2.5)), 0.44);
+    const puff = 0.88 + 0.12 * Math.sin(theta * 0.85 + 0.35);
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
 
-  const crumbCrown = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.44, 0.18, baseW * 0.72), crumb);
-  crumbCrown.position.set(0.14, 0.74, offsetZ);
-  g.add(crumbCrown);
+    let x = 0.56 - 0.12 * s * (1 - u) - u * (depth - 0.18);
+    let z = c * halfWidthMax * planProfile * puff;
+    let y = Math.pow(Math.max(0, s), 0.78) * domeHeight;
 
-  // Dark toasted rounded dome crust wrapping the heel back (-X), sides, and top
-  const crustHeel = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.48, 0.72, baseW * 0.96), crust);
-  crustHeel.position.set(-depth * 0.25, 0.37, offsetZ);
-  crustHeel.castShadow = true;
-  crustHeel.receiveShadow = true;
-  g.add(crustHeel);
+    if (u > 0.999) {
+      x = -depth * 0.47;
+      z = 0;
+      y = 0.03;
+    }
 
-  const crustBackCap = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.24, 0.54, baseW * 0.82), crust);
-  crustBackCap.position.set(-depth * 0.44, 0.28, offsetZ);
-  crustBackCap.castShadow = true;
-  g.add(crustBackCap);
+    if (missingBite && z > cutZ) {
+      // Torn off cheek: jagged interior cut plane along +Z
+      const jag = 0.035 * Math.sin(u * 17 + theta * 5);
+      z = Math.min(z, cutZ + jag);
+      y *= 0.9;
+    }
+    return [x, y, z];
+  };
 
-  const crustDome = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.84, 0.26, baseW * 0.86), crust);
-  crustDome.position.set(-0.08, 0.79, offsetZ);
-  crustDome.castShadow = true;
-  g.add(crustDome);
+  // 1. Crust dome + flat base (top-down planar UVs prevent polar pinch creases at the heel tip)
+  const crustPos: number[] = [];
+  const crustUv: number[] = [];
+  const crustIdx: number[] = [];
+  const grid: number[][] = [];
 
-  const crustRidge = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.58, 0.14, baseW * 0.66), crust);
-  crustRidge.position.set(-0.1, 0.96, offsetZ);
-  g.add(crustRidge);
-
-  // Side crust shoulders framing the bright pale crumb slice
-  for (const s of [-1, 1]) {
-    if (missingBite && s === 1) continue;
-    const cheek = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.62, 0.68, 0.14), crust);
-    cheek.position.set(0.06, 0.35, offsetZ + s * (baseW * 0.46));
-    g.add(cheek);
+  for (let i = 0; i <= rings; i++) {
+    const u = i / rings;
+    const row: number[] = [];
+    for (let j = 0; j <= segs; j++) {
+      const v = j / segs;
+      const theta = v * Math.PI;
+      const [x, y, z] = evalPoint(u, theta);
+      const idx = crustPos.length / 3;
+      crustPos.push(x, y, z);
+      crustUv.push(0.5 + z / width, Math.min(1, Math.max(0, (0.58 - x) / (depth - 0.12))));
+      row.push(idx);
+    }
+    grid.push(row);
   }
+
+  for (let i = 0; i < rings; i++) {
+    for (let j = 0; j < segs; j++) {
+      const a = grid[i][j];
+      const b = grid[i][j + 1];
+      const c = grid[i + 1][j];
+      const d = grid[i + 1][j + 1];
+      crustIdx.push(a, b, c, c, b, d);
+    }
+  }
+  // Bottom sole sealing floor contact
+  for (let i = 0; i < rings; i++) {
+    const r0 = grid[i][0];
+    const r1 = grid[i + 1][0];
+    const l0 = grid[i][segs];
+    const l1 = grid[i + 1][segs];
+    crustIdx.push(r0, r1, l0, r1, l1, l0);
+  }
+
+  const crustGeo = new THREE.BufferGeometry();
+  crustGeo.setAttribute('position', new THREE.Float32BufferAttribute(crustPos, 3));
+  crustGeo.setAttribute('uv', new THREE.Float32BufferAttribute(crustUv, 2));
+  crustGeo.setIndex(crustIdx);
+  crustGeo.computeVertexNormals();
+
+  // 2. Bright porous sliced crumb front cap (+X), plus torn cheek cap if missingBite
+  const crumbPos: number[] = [];
+  const crumbUv: number[] = [];
+  const crumbIdx: number[] = [];
+
+  const sliceZCenter = missingBite ? -0.32 : 0;
+  const centerIdx = 0;
+  crumbPos.push(0.55, 0.24, sliceZCenter);
+  crumbUv.push(0.5, 0.45);
+  for (let j = 0; j <= segs; j++) {
+    const theta = (j / segs) * Math.PI;
+    const [x, y, z] = evalPoint(0, theta);
+    crumbPos.push(x + 0.008, y, z);
+    crumbUv.push(0.5 + z * 0.4, 0.1 + y * 0.9);
+  }
+  for (let j = 0; j < segs; j++) {
+    crumbIdx.push(centerIdx, 1 + j + 1, 1 + j);
+  }
+  // Seal bottom chord of front slice
+  crumbIdx.push(centerIdx, 1, 1 + segs);
 
   if (missingBite) {
-    // Jagged torn pale interior edge showing where the piece broke free
-    const tearFace = new THREE.Mesh(new THREE.BoxGeometry(depth * 0.52, 0.56, 0.24), crumb);
-    tearFace.position.set(0.06, 0.3, offsetZ + baseW * 0.46);
-    tearFace.rotation.y = 0.32;
-    g.add(tearFace);
+    // Bright torn interior wall facing +Z where the chunk broke off
+    const tearCenterIdx = crumbPos.length / 3;
+    crumbPos.push(-0.02, 0.28, cutZ + 0.025);
+    crumbUv.push(0.5, 0.5);
+    const tearRing: number[] = [];
+    const samples: [number, number][] = [];
+    for (let i = 0; i <= rings; i++) samples.push([i / rings, 0.14]);
+    for (let i = rings; i >= 0; i--) samples.push([i / rings, Math.PI * 0.48]);
+    for (const [su, st] of samples) {
+      const [tx, ty, tz] = evalPoint(su, st);
+      tearRing.push(crumbPos.length / 3);
+      crumbPos.push(tx, Math.max(0.02, ty), Math.max(cutZ - 0.02, tz) + 0.02);
+      crumbUv.push(0.5 + tx * 0.5, 0.1 + ty * 0.9);
+    }
+    for (let k = 0; k < tearRing.length - 1; k++) {
+      crumbIdx.push(tearCenterIdx, tearRing[k + 1], tearRing[k]);
+    }
+    crumbIdx.push(tearCenterIdx, tearRing[0], tearRing[tearRing.length - 1]);
   }
+
+  const crumbGeo = new THREE.BufferGeometry();
+  crumbGeo.setAttribute('position', new THREE.Float32BufferAttribute(crumbPos, 3));
+  crumbGeo.setAttribute('uv', new THREE.Float32BufferAttribute(crumbUv, 2));
+  crumbGeo.setIndex(crumbIdx);
+  crumbGeo.computeVertexNormals();
+
+  return { crustGeo, crumbGeo };
+}
+
+function createHeelGroup(tex: KitchenTextures, missingBite = false): THREE.Group {
+  const g = new THREE.Group();
+  const crust = new THREE.MeshLambertMaterial({ map: tex.breadCrust, color: 0xffebd4 });
+  const crumb = new THREE.MeshLambertMaterial({ map: tex.breadCrumb, color: 0xfff8e6, emissive: 0x3b2c14 });
+
+  const { crustGeo, crumbGeo } = buildLoafHeelGeometries(missingBite);
+  const crustMesh = new THREE.Mesh(crustGeo, crust);
+  crustMesh.castShadow = true;
+  crustMesh.receiveShadow = true;
+  g.add(crustMesh);
+
+  const crumbMesh = new THREE.Mesh(crumbGeo, crumb);
+  crumbMesh.castShadow = true;
+  crumbMesh.receiveShadow = true;
+  g.add(crumbMesh);
   return g;
 }
 
 function createPieceGroup(tex: KitchenTextures): THREE.Group {
   const g = new THREE.Group();
-  const crust = new THREE.MeshLambertMaterial({ map: tex.breadCrust, color: 0xc89566 });
-  const crumb = new THREE.MeshLambertMaterial({ map: tex.breadCrumb, color: 0xfff5dc, emissive: 0x42341b });
+  const crust = new THREE.MeshLambertMaterial({ map: tex.breadCrust, color: 0xffebd4 });
+  const crumb = new THREE.MeshLambertMaterial({ map: tex.breadCrumb, color: 0xfff8e6, emissive: 0x45351a });
 
-  const w = CLEARANCE.pieceWidth; // 0.8 (clearly pale & small next to the 2.0 dark-crusted heel)
-  const chunk = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.48, w * 0.88), crumb);
-  chunk.position.set(0.04, 0.24, 0);
+  const r = CLEARANCE.pieceWidth * 0.45; // 0.36 -> fits cleanly inside pieceWidth = 0.8
+  const bodyGeo = new THREE.SphereGeometry(r, 12, 8);
+  const pos = bodyGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const wobble = 1 + 0.12 * Math.sin(x * 11 + z * 9);
+    pos.setXYZ(i, x * 0.96 * wobble, y > 0 ? y * 0.72 * wobble : y * 0.28, z * 1.04 * wobble);
+  }
+  bodyGeo.computeVertexNormals();
+
+  const chunk = new THREE.Mesh(bodyGeo, crumb);
+  chunk.position.set(0.03, 0.14, 0);
   chunk.castShadow = true;
   chunk.receiveShadow = true;
   g.add(chunk);
 
-  const tuft = new THREE.Mesh(new THREE.BoxGeometry(w * 0.58, 0.2, w * 0.62), crumb);
-  tuft.position.set(0.06, 0.54, 0.04);
-  tuft.rotation.y = 0.25;
+  // Soft puffy torn crumb tuft + curved golden-brown crust lip on one edge
+  const tuft = new THREE.Mesh(new THREE.SphereGeometry(r * 0.56, 8, 6), crumb);
+  tuft.scale.set(1.0, 0.72, 1.15);
+  tuft.position.set(0.08, 0.32, 0.06);
   g.add(tuft);
 
-  const crustCorner = new THREE.Mesh(new THREE.BoxGeometry(w * 0.28, 0.5, w * 0.72), crust);
-  crustCorner.position.set(-w * 0.32, 0.25, -0.04);
-  crustCorner.castShadow = true;
-  g.add(crustCorner);
+  const crustLip = new THREE.Mesh(new THREE.SphereGeometry(r * 0.65, 10, 6), crust);
+  crustLip.scale.set(0.45, 0.78, 1.25);
+  crustLip.position.set(-0.22, 0.2, -0.02);
+  crustLip.castShadow = true;
+  g.add(crustLip);
   return g;
 }
 
@@ -423,10 +588,10 @@ export class FamilyRig {
   private deliveryClock = 0;
 
   constructor(scene: THREE.Scene, tex: KitchenTextures) {
-    this.waiter = createRatMesh(tex, 0.92, 0x84766a, 0xc29288);
+    this.waiter = createRatMesh(tex, 0.92, 0xad9279, 0xd49d92);
     this.pups = [
-      createRatMesh(tex, 0.66, 0x9f9286, 0xd0a298),
-      createRatMesh(tex, 0.62, 0x7c7065, 0xc4958b),
+      createRatMesh(tex, 0.66, 0xc7ad94, 0xe0aa9e),
+      createRatMesh(tex, 0.62, 0xa28870, 0xd49f94),
     ];
     scene.add(this.waiter.root);
     for (const p of this.pups) scene.add(p.root);

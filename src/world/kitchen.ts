@@ -97,13 +97,21 @@ export function buildKitchen(scene: THREE.Scene, tex: KitchenTextures): KitchenV
   tunnelCenterFill.position.set(0, 1.25, CUPBOARD.throatCenterZ);
   scene.add(tunnelCenterFill);
 
-  const breadLipFill = new THREE.PointLight(0xa7bdd6, 26, 14, 1.45);
+  const breadLipFill = new THREE.PointLight(0xa7bdd6, 28, 14, 1.45);
   breadLipFill.position.set(THROATS.bread.x + 2.0, 1.5, THROATS.bread.z);
   scene.add(breadLipFill);
+
+  const breadThroatRim = new THREE.PointLight(0xd4cbbd, 15, 8.5, 1.4);
+  breadThroatRim.position.set(THROATS.bread.x - 1.1, 1.25, THROATS.bread.z);
+  scene.add(breadThroatRim);
 
   const nestLipFill = new THREE.PointLight(0xa3b8d1, 22, 14, 1.45);
   nestLipFill.position.set(THROATS.nest.x - 2.0, 1.5, THROATS.nest.z);
   scene.add(nestLipFill);
+
+  const nestThroatRim = new THREE.PointLight(0xd4cbbd, 12, 8.5, 1.4);
+  nestThroatRim.position.set(THROATS.nest.x + 1.1, 1.25, THROATS.nest.z);
+  scene.add(nestThroatRim);
 
   // Fast Lambert materials (keeps 1080p FPS >= 45 while delivering rich painterly texture)
   const floorMat = new THREE.MeshLambertMaterial({ map: tex.floorboards, color: 0xf0e4d2 });

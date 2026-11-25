@@ -82,3 +82,19 @@ All interactive browser checks ran against the production build (`vite preview`,
   - `03-exposed-route-worker.png` (Exposed return crossing with worker in view)
 - Verification Captures (`f670ffd`):
   - `04-whole-heel-delivery.png`, `05-1024x640-snag-lip.png`, `06-1024x640-under-cupboard.png`, `07-torn-piece-delivery.png`, `08-muted-stomp-windup.png`, `09-muted-broom-windup.png`, `10-muted-broom-escape.png`
+
+## Follow-Up Remodel: Bread Heel & Rat Silhouette (2026-11-25)
+
+**Scope:** Responded to creator visual review feedback on the snag image ("something bulky wedged at the gap") so the silhouette alone reads *"a rat trying to pull bread through a gap that's too small"* without reading the HUD:
+
+1. **Bread Heel & Torn Piece Remodel (`src/world/actors.ts`, `src/world/textures.ts`):**
+   - Replaced stacked rectangular box primitives with a custom procedural curved cob/bloomer loaf heel (`buildLoafHeelGeometries`, `0.66` max height inside exact `2.0 x 1.4` capsule footprint), mapped with top-down planar UVs (zero tip pinch).
+   - Updated `breadCrust` to warm golden-wheat bake gradients with fine blistering, soft flour dusting, and bold diagonal cream split-crust slashes; kept porous pale `breadCrumb` on the front sliced face and jagged tear plane (`missingBite = true`).
+   - Remodeled `createPieceGroup` into an irregular puffed crumb chunk with a curved toasted crust rim within `0.8` width.
+2. **Rat Silhouette Refinement (`src/world/actors.ts`, `src/world/kitchen.ts`):**
+   - Replaced box body/tail primitives with a seam-free arched teardrop torso (UV seam rotated to underside floor contact), tucked hind thigh haunches, slender shoulders, rounded cranial dome, tapered conical snout, pink nose button, cupped rounded ears with pink inner cups, angled whiskers, oval paws, and a seamless 6-joint pivoted tapering tail.
+   - Added low-intensity neutral throat rim lights inside both cupboard mouths (`breadThroatRim`, `nestThroatRim`) so the straining rat remains clearly visible inside the gap behind the snagged loaf.
+3. **Recapture & Verification (same collision shapes preserved):**
+   - `npm test`: **7 files, 26/26 passed** (`7.01 s`).
+   - `npm run build`: **Passed (`938 ms`)** — `dist/` `643,885 B` decoded (`JS` `637.46 kB` / `164.01 kB` gzip).
+   - Recaptured `1920x1080` matched views (`after2/01-nest-to-kitchen.png`, `02-bread-snag-lip.png`, `03-exposed-route-worker.png` — `59.5 FPS` median across `1,844` frames / `45.1 s`, `817.49 MB` Chrome working set, `12.07 MB` JS heap) and verified `1024x640` snag/under-cupboard + both deliveries (`verify2/04..07.png`: `Delivered: Whole Heel`, `Replay`, `[E] Drop [Hold R] Tear`, `Delivered: Torn Piece`).

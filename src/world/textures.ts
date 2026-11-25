@@ -221,42 +221,72 @@ export function createKitchenTextures(): KitchenTextures {
     }
   });
 
-  // 7. Dark toasted rustic loaf crust with scored golden bake slashes
+  // 7. Golden hearth-baked rustic bread crust with fine organic bake mottling, flour dust, & oven slashes
   const breadCrust = makeCanvas(256, 256, (ctx, w, h) => {
     const rand = mulberry32(166507);
-    ctx.fillStyle = '#73411d';
+    const bakeGrad = ctx.createLinearGradient(0, 0, w, 0);
+    bakeGrad.addColorStop(0, '#c8823c');
+    bakeGrad.addColorStop(0.5, '#9d511c');
+    bakeGrad.addColorStop(1, '#c8823c');
+    ctx.fillStyle = bakeGrad;
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 180; i++) {
-      ctx.fillStyle = rand() > 0.4 ? 'rgba(44,21,8,0.2)' : 'rgba(176,112,52,0.16)';
+
+    // Fine organic baked crust speckles & blistering (avoid large circular dots)
+    for (let i = 0; i < 480; i++) {
+      ctx.fillStyle = rand() > 0.45 ? 'rgba(92,40,12,0.14)' : 'rgba(226,166,92,0.13)';
+      const r = 1.2 + rand() * 3.8;
       ctx.beginPath();
-      ctx.arc(rand() * w, rand() * h, 4 + rand() * 16, 0, Math.PI * 2);
+      ctx.ellipse(rand() * w, rand() * h, r * 1.4, r * 0.85, rand() * Math.PI, 0, Math.PI * 2);
       ctx.fill();
     }
-    // Diagonal golden scored bread slashes + light flour dusting
-    for (const sy of [55, 128, 200]) {
-      ctx.strokeStyle = '#c48a46';
-      ctx.lineWidth = 11;
+
+    // Soft wheat flour dusting in creases and lower shoulders
+    for (let i = 0; i < 220; i++) {
+      const y = rand() * h;
+      const x = rand() < 0.5 ? rand() * (w * 0.28) : w - rand() * (w * 0.28);
+      ctx.fillStyle = 'rgba(248,236,208,0.13)';
+      ctx.beginPath();
+      ctx.arc(x, y, 1.5 + rand() * 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Diagonal curved split-crust bread slashes centered cleanly across top/back dome
+    for (const [sx, sy] of [
+      [w * 0.26, h * 0.24],
+      [w * 0.32, h * 0.48],
+      [w * 0.28, h * 0.71],
+    ]) {
+      ctx.strokeStyle = '#6c320f';
+      ctx.lineWidth = 18;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(28, sy - 16);
-      ctx.quadraticCurveTo(w * 0.5, sy, w - 28, sy + 16);
+      ctx.moveTo(sx, sy - 16);
+      ctx.quadraticCurveTo(w * 0.5, sy, sx + 96, sy + 18);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(242,226,192,0.24)';
-      ctx.lineWidth = 3;
+
+      ctx.strokeStyle = '#f5e1ae';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(sx + 5, sy - 13);
+      ctx.quadraticCurveTo(w * 0.5, sy, sx + 90, sy + 15);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,248,228,0.65)';
+      ctx.lineWidth = 4;
       ctx.stroke();
     }
   });
 
-  // 8. Bright pale porous interior crumb (high contrast against dark crust & floor!)
+  // 8. Bright pale porous interior crumb (spongy artisan bread texture)
   const breadCrumb = makeCanvas(256, 256, (ctx, w, h) => {
     const rand = mulberry32(166508);
-    ctx.fillStyle = '#f2e3bf';
+    ctx.fillStyle = '#f8eed3';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 220; i++) {
+    for (let i = 0; i < 260; i++) {
       const x = rand() * w;
       const y = rand() * h;
-      const r = 1.5 + rand() * 6.5;
-      ctx.fillStyle = rand() > 0.35 ? 'rgba(196,162,110,0.34)' : 'rgba(255,248,232,0.45)';
+      const r = 1.2 + rand() * 6.0;
+      ctx.fillStyle = rand() > 0.38 ? 'rgba(202,166,112,0.32)' : 'rgba(255,250,238,0.52)';
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
@@ -296,19 +326,19 @@ export function createKitchenTextures(): KitchenTextures {
     }
   });
 
-  // 11. Soft warm brown-grey rat fur
+  // 11. Warm natural agouti rat coat
   const ratFur = makeCanvas(128, 128, (ctx, w, h) => {
     const rand = mulberry32(166511);
-    ctx.fillStyle = '#75685d';
+    ctx.fillStyle = '#927962';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 240; i++) {
-      ctx.strokeStyle = rand() > 0.5 ? 'rgba(155,140,126,0.25)' : 'rgba(54,46,40,0.28)';
-      ctx.lineWidth = 1.2;
+    for (let i = 0; i < 260; i++) {
+      ctx.strokeStyle = rand() > 0.45 ? 'rgba(196,172,148,0.28)' : 'rgba(84,64,48,0.26)';
+      ctx.lineWidth = 1.25;
       const x = rand() * w;
       const y = rand() * h;
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.lineTo(x + 7, y + (rand() - 0.5) * 3);
+      ctx.lineTo(x + 8, y + (rand() - 0.5) * 3);
       ctx.stroke();
     }
   });
