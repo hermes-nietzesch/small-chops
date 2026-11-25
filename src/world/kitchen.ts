@@ -58,7 +58,7 @@ export function buildKitchen(scene: THREE.Scene, tex: KitchenTextures): KitchenV
   scene.fog = new THREE.FogExp2(0x171618, 0.0095);
 
   // Lighting: cool slate shadows under furniture contrasting with warm amber hearth light on exposed boards
-  const hemi = new THREE.HemisphereLight(0xa3b7cf, 0x423123, 0.85);
+  const hemi = new THREE.HemisphereLight(0xb2c6de, 0x523f2e, 1.05);
   scene.add(hemi);
 
   // Key directional kitchen light casting crisp furniture shadows
@@ -93,31 +93,31 @@ export function buildKitchen(scene: THREE.Scene, tex: KitchenTextures): KitchenV
   scene.add(nestGlow);
 
   // Soft cool-slate pocket & under-cupboard fills so rat, worn timber lip, bread contact, and gap stay legible
-  const tunnelCenterFill = new THREE.PointLight(0x8fa6c2, 12, 16, 1.5);
+  const tunnelCenterFill = new THREE.PointLight(0x9bb2ce, 22, 18, 1.45);
   tunnelCenterFill.position.set(0, 1.25, CUPBOARD.throatCenterZ);
   scene.add(tunnelCenterFill);
 
-  const breadLipFill = new THREE.PointLight(0x9ab0ca, 16, 12, 1.5);
-  breadLipFill.position.set(THROATS.bread.x + 1.8, 1.5, THROATS.bread.z);
+  const breadLipFill = new THREE.PointLight(0xa7bdd6, 26, 14, 1.45);
+  breadLipFill.position.set(THROATS.bread.x + 2.0, 1.5, THROATS.bread.z);
   scene.add(breadLipFill);
 
-  const nestLipFill = new THREE.PointLight(0x96abc4, 14, 12, 1.5);
-  nestLipFill.position.set(THROATS.nest.x - 1.8, 1.5, THROATS.nest.z);
+  const nestLipFill = new THREE.PointLight(0xa3b8d1, 22, 14, 1.45);
+  nestLipFill.position.set(THROATS.nest.x - 2.0, 1.5, THROATS.nest.z);
   scene.add(nestLipFill);
 
   // Fast Lambert materials (keeps 1080p FPS >= 45 while delivering rich painterly texture)
-  const floorMat = new THREE.MeshLambertMaterial({ map: tex.floorboards, color: 0xe6dac8 });
+  const floorMat = new THREE.MeshLambertMaterial({ map: tex.floorboards, color: 0xf0e4d2 });
   const plankSeamMat = new THREE.MeshLambertMaterial({ color: 0x3b2c1f });
-  const wallMat = new THREE.MeshLambertMaterial({ map: tex.plasterWall, color: 0xd0d6de });
-  const skirtingMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0x9b8672 });
-  const nestFloorMat = new THREE.MeshLambertMaterial({ color: 0x735739 });
-  const cupboardWoodMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xdccbb8 });
-  const cupboardUndersideMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0x9e8874 });
-  const wornLipMat = new THREE.MeshLambertMaterial({ map: tex.wornLipOak, color: 0xe8d6c0 });
-  const cupboardTrimMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xa68b72 });
-  const crateMat = new THREE.MeshLambertMaterial({ map: tex.crateWood, color: 0xdfcfb8 });
-  const chestMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xc2ab94 });
-  const tableMat = new THREE.MeshLambertMaterial({ map: tex.wornLipOak, color: 0xd4beaa });
+  const wallMat = new THREE.MeshLambertMaterial({ map: tex.plasterWall, color: 0xd8dee6 });
+  const skirtingMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xbda790 });
+  const nestFloorMat = new THREE.MeshLambertMaterial({ color: 0x826343 });
+  const cupboardWoodMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xebd9c6 });
+  const cupboardUndersideMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xc2ab94 });
+  const wornLipMat = new THREE.MeshLambertMaterial({ map: tex.wornLipOak, color: 0xf5e3cd });
+  const cupboardTrimMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xc4a88d });
+  const crateMat = new THREE.MeshLambertMaterial({ map: tex.crateWood, color: 0xebd9c2 });
+  const chestMat = new THREE.MeshLambertMaterial({ map: tex.cupboardOak, color: 0xd4bea6 });
+  const tableMat = new THREE.MeshLambertMaterial({ map: tex.wornLipOak, color: 0xe6d0b8 });
   const counterMat = new THREE.MeshLambertMaterial({ map: tex.plasterWall, color: 0xb8aca0 });
   const stoneMat = new THREE.MeshLambertMaterial({ map: tex.hearthBrick, color: 0xd4c8be });
   const slateStoneMat = new THREE.MeshLambertMaterial({ color: 0x4b4744 });
