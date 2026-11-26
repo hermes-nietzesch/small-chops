@@ -3,11 +3,13 @@ import './style.css';
 import { CAMERA, ROOM, SIM } from './config';
 import { FollowCamera } from './camera/followCamera';
 import { DebugView } from './debug/debugView';
+import { Evening2Simulation } from './sim/evening2';
 import { Simulation } from './sim/sim';
 import { SoundCues } from './ui/audio';
-import { Hud } from './ui/hud';
+import { type EveningId, Hud } from './ui/hud';
 import { KeyState } from './ui/input';
 import { BreadRig, FamilyRig, RatRig } from './world/actors';
+import { Evening2World } from './world/evening2World';
 import { buildKitchen } from './world/kitchen';
 import { createKitchenTextures } from './world/textures';
 import { WorkerRig } from './world/workerRig';
@@ -19,7 +21,14 @@ function targetPixelRatio(w: number, h: number): number {
   return w * h >= 1920 * 1080 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
 }
 
-// Renderer (bundled Three.js, smart DPR cap & fast PCFShadowMap for >=45 FPS at 1080p+)
+// Default to Evening 2 rescue prototype unless `?evening=1` is requested
+function initialEveningFromUrl(): EveningId {
+  if (typeof window === 'undefined') return 2;
+  return new URLSearchParams(window.location.search).get('evening') === '1' ? 1 : 2;
+}
+
+let activeEvening: EveningId = initialEveningFromUrl();
+
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(targetPixelRatio(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight)));
 renderer.shadowMap.enabled = true;
@@ -34,9 +43,13 @@ const ratRig = new RatRig(scene, textures);
 const breadRig = new BreadRig(scene, textures);
 const familyRig = new FamilyRig(scene, textures);
 const workerRig = new WorkerRig(scene, textures);
+const evening2World = new Evening2World(scene, textures);
 
 const sim = new Simulation();
 sim.setPaused(true);
+const e2Sim = new Evening2Simulation();
+e2Sim.setPaused(true);
+const calmWorkerIdleState = new Simulation().state;
 
 const keys = new KeyState();
 const sound = new SoundCues();
@@ -48,13 +61,36 @@ renderer.setSize(viewportW, viewportH, false);
 
 const debugView = new DebugView(scene, app);
 
-// Pointer capture & graceful click-drag fallback state
 let started = false;
 let pointerLocked = false;
 let dragFallback = false;
 let dragging = false;
 let lastDragX = 0;
 let lastDragY = 0;
+
+function activePaused(): boolean {
+  return activeEvening === 1 ? sim.state.paused : e2Sim.state.paused;
+}
+
+function activeFinished(): boolean {
+  return activeEvening === 1 ? sim.state.mode !== 'playing' : e2Sim.state.mode !== 'playing';
+}
+
+function activeRatPos() {
+  return activeEvening === 1 ? sim.state.rat.pos : e2Sim.state.rat.pos;
+}
+
+function activeSprinting(): boolean {
+  return activeEvening === 1 ? sim.state.rat.sprinting : e2Sim.state.rat.sprinting;
+}
+
+function syncEveningSceneVisibility() {
+  const isE1 = activeEvening === 1;
+  breadRig.setVisible(isE1);
+  familyRig.setVisible(isE1);
+  evening2World.setVisible(!isE1);
+  hud.setEvening(activeEvening);
+}
 
 function supportsPointerLock(): boolean {
   return typeof canvas.requestPointerLock === 'function' && 'pointerLockElement' in document;
@@ -94,44 +130,66 @@ function pauseGame() {
   keys.clear();
   dragging = false;
   sim.setPaused(true);
+  e2Sim.setPaused(true);
 }
 
 function startOrResume() {
-  if (sim.state.mode !== 'playing') return;
+  if (activeFinished()) return;
   started = true;
   sound.unlock();
-  sim.setPaused(false);
+  sim.setPaused(activeEvening !== 1);
+  e2Sim.setPaused(activeEvening !== 2);
   if (!dragFallback) requestLock();
 }
 
 function replayGame() {
   sim.reset();
+  e2Sim.reset();
   keys.clear();
   dragging = false;
   ratRig.clearDust();
   breadRig.clearCrumbs();
   familyRig.reset();
   followCam.reset();
-  followCam.update(sim.state.rat.pos, 0, true);
+  syncEveningSceneVisibility();
+  followCam.update(activeRatPos(), 0, true);
   started = true;
   sound.unlock();
-  sim.setPaused(false);
+  sim.setPaused(activeEvening !== 1);
+  e2Sim.setPaused(activeEvening !== 2);
   if (!dragFallback) requestLock();
 }
 
+function selectEvening(evening: EveningId) {
+  if (evening === activeEvening) return;
+  activeEvening = evening;
+  if (started) {
+    replayGame();
+  } else {
+    sim.reset();
+    e2Sim.reset();
+    sim.setPaused(true);
+    e2Sim.setPaused(true);
+    followCam.reset();
+    syncEveningSceneVisibility();
+    followCam.update(activeRatPos(), 0, true);
+  }
+}
+
 const hud = new Hud(app, {
+  initialEvening: activeEvening,
   onStartOrResume: startOrResume,
   onReplay: replayGame,
+  onSelectEvening: selectEvening,
   onToggleMute() {
     sound.setMuted(!sound.muted);
     return sound.muted;
   },
 });
 
-// Canvas click begins/resumes or starts drag look in fallback mode
 canvas.addEventListener('pointerdown', (e) => {
-  if (sim.state.mode !== 'playing') return;
-  if (!started || sim.state.paused) {
+  if (activeFinished()) return;
+  if (!started || activePaused()) {
     startOrResume();
     return;
   }
@@ -144,7 +202,7 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 window.addEventListener('pointermove', (e) => {
-  if (!started || sim.state.paused || sim.state.mode !== 'playing') return;
+  if (!started || activePaused() || activeFinished()) return;
   if (pointerLocked) {
     followCam.look(e.movementX, e.movementY, CAMERA.mouseSensitivity);
   } else if (dragging) {
@@ -165,8 +223,7 @@ document.addEventListener('pointerlockchange', () => {
   if (nowLocked) {
     dragFallback = false;
     hud.setDragFallback(false);
-  } else if (pointerLocked && started && sim.state.mode === 'playing' && !sim.state.paused) {
-    // Pointer capture lost (e.g., Esc): pause and clear held keys & tear progress.
+  } else if (pointerLocked && started && !activeFinished() && !activePaused()) {
     pauseGame();
   }
   pointerLocked = nowLocked;
@@ -176,7 +233,6 @@ document.addEventListener('pointerlockerror', () => {
   enableDragFallback();
 });
 
-// Keyboard handling
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && !e.repeat) {
     sound.setMuted(!sound.muted);
@@ -184,12 +240,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'Escape') {
-    if (started && sim.state.mode === 'playing' && !sim.state.paused) {
+    if (started && !activeFinished() && !activePaused()) {
       pauseGame();
     }
     return;
   }
-  if (!started || sim.state.paused || sim.state.mode !== 'playing') return;
+  if (!started || activePaused() || activeFinished()) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyE', 'KeyR', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
@@ -200,17 +256,15 @@ window.addEventListener('keyup', (e) => {
   keys.keyUp(e.code);
 });
 
-// Window blur / tab hidden cleanly pauses without leaving stuck keys
 window.addEventListener('blur', () => {
-  if (started && sim.state.mode === 'playing' && !sim.state.paused) pauseGame();
+  if (started && !activeFinished() && !activePaused()) pauseGame();
   else keys.clear();
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && started && sim.state.mode === 'playing' && !sim.state.paused) pauseGame();
+  if (document.hidden && started && !activeFinished() && !activePaused()) pauseGame();
 });
 
-// Live resize preserving exact game state across 1024x640 .. 3440x1440
 function handleResize() {
   const w = Math.max(1, window.innerWidth);
   const h = Math.max(1, window.innerHeight);
@@ -226,26 +280,38 @@ if (typeof ResizeObserver !== 'undefined') {
   new ResizeObserver(handleResize).observe(app);
 }
 
-// Initial framing snap before first frame
-followCam.update(sim.state.rat.pos, 0, true);
+syncEveningSceneVisibility();
+followCam.update(activeRatPos(), 0, true);
 ratRig.update(sim.state, 0);
 breadRig.update(sim.state, 0, 0);
 workerRig.update(sim.state, 0);
 familyRig.update(sim.state, 0, 0);
+evening2World.update(e2Sim.state, 0);
 
-// Fixed-timestep main loop
 let lastNow = performance.now();
 let accumulator = 0;
 let visualTime = 0;
 let fps = 60;
-let wasDelivered = false;
+let wasEnded = false;
 
-function handleDeliveryShot() {
+function handleEvening1DeliveryShot() {
   const cx = (ROOM.nestOpening.minX + ROOM.nestOpening.maxX) / 2;
   const food = sim.state.food.pos;
   followCam.setFixedShot(
     new THREE.Vector3(cx + 0.6, 2.35, 3.6),
     new THREE.Vector3((cx + food.x) / 2, 0.45, Math.min(-0.6, food.z)),
+  );
+  keys.clear();
+  dragging = false;
+  releaseLock();
+}
+
+function handleEvening2RescueShot() {
+  const r = e2Sim.state.rat.pos;
+  const c = e2Sim.state.companion.pos;
+  followCam.setFixedShot(
+    new THREE.Vector3(Math.min(15.6, Math.max(12.2, r.x + 2.4)), 2.4, Math.min(9.9, Math.max(6.8, r.z + 3.0))),
+    new THREE.Vector3((r.x + c.x) / 2, 0.35, (r.z + c.z) / 2),
   );
   keys.clear();
   dragging = false;
@@ -258,57 +324,79 @@ function frame(now: number) {
   lastNow = now;
   if (rawDt > 0.0001) fps = fps * 0.9 + (1 / rawDt) * 0.1;
 
-  if (!sim.state.paused) {
+  if (!activePaused()) {
     visualTime += rawDt;
   }
 
-  if (started && !sim.state.paused && sim.state.mode === 'playing') {
+  if (started && !activePaused() && !activeFinished()) {
     accumulator += rawDt;
     let steps = 0;
     while (accumulator >= SIM.dt && steps < SIM.maxStepsPerFrame) {
-      const events = sim.step(keys.simInput(followCam.yaw));
-      breadRig.consumeEvents(events);
-      workerRig.consumeEvents(events);
-      hud.consumeEvents(events);
-      sound.consume(sim.state, events);
-      for (const e of events) {
-        if (e.type === 'attackStrike') {
-          const d = Math.hypot(sim.state.rat.pos.x - e.pos.x, sim.state.rat.pos.z - e.pos.z);
-          const near = Math.max(0.08, 1 - d / 16);
-          followCam.addShake((e.kind === 'stomp' ? 0.34 : 0.2) * near, 0.24);
-        } else if (e.type === 'caught') {
-          followCam.addShake(0.45, 0.42);
-        } else if (e.type === 'spotted') {
-          followCam.addShake(0.12, 0.16);
+      if (activeEvening === 1) {
+        const events = sim.step(keys.simInput(followCam.yaw));
+        breadRig.consumeEvents(events);
+        workerRig.consumeEvents(events);
+        hud.consumeEvents(events);
+        sound.consume(sim.state, events);
+        for (const e of events) {
+          if (e.type === 'attackStrike') {
+            const d = Math.hypot(sim.state.rat.pos.x - e.pos.x, sim.state.rat.pos.z - e.pos.z);
+            const near = Math.max(0.08, 1 - d / 16);
+            followCam.addShake((e.kind === 'stomp' ? 0.34 : 0.2) * near, 0.24);
+          } else if (e.type === 'caught') {
+            followCam.addShake(0.45, 0.42);
+          } else if (e.type === 'spotted') {
+            followCam.addShake(0.12, 0.16);
+          }
         }
-      }
-      accumulator -= SIM.dt;
-      steps++;
-      if (events.some((e) => e.type === 'delivered')) {
-        accumulator = 0;
-        break;
+        accumulator -= SIM.dt;
+        steps++;
+        if (events.some((e) => e.type === 'delivered')) {
+          accumulator = 0;
+          break;
+        }
+      } else {
+        const events = e2Sim.step(keys.simInput(followCam.yaw));
+        hud.consumeEvening2Events(events);
+        sound.consumeEvening2(events);
+        accumulator -= SIM.dt;
+        steps++;
+        if (events.some((e) => e.type === 'rescued')) {
+          accumulator = 0;
+          break;
+        }
       }
     }
   } else {
     accumulator = 0;
   }
 
-  if (sim.state.mode === 'delivered' && !wasDelivered) {
-    wasDelivered = true;
-    handleDeliveryShot();
-  } else if (sim.state.mode === 'playing') {
-    wasDelivered = false;
+  const endedNow = activeFinished();
+  if (endedNow && !wasEnded) {
+    wasEnded = true;
+    if (activeEvening === 1) handleEvening1DeliveryShot();
+    else handleEvening2RescueShot();
+  } else if (!endedNow) {
+    wasEnded = false;
   }
 
-  const animDt = sim.state.paused ? 0 : rawDt;
+  const animDt = activePaused() ? 0 : rawDt;
   kitchen.update(visualTime);
-  const hidePieceForSharing = familyRig.update(sim.state, animDt, visualTime);
-  ratRig.update(sim.state, visualTime, animDt);
-  breadRig.update(sim.state, animDt, visualTime, hidePieceForSharing, ratRig.getMouthWorldPos());
-  workerRig.update(sim.state, visualTime, animDt);
-  followCam.update(sim.state.rat.pos, rawDt, false, sim.state.rat.sprinting);
 
-  hud.update(sim.state, started, followCam.yaw, rawDt);
+  if (activeEvening === 1) {
+    const hidePieceForSharing = familyRig.update(sim.state, animDt, visualTime);
+    ratRig.update(sim.state, visualTime, animDt);
+    breadRig.update(sim.state, animDt, visualTime, hidePieceForSharing, ratRig.getMouthWorldPos());
+    workerRig.update(sim.state, visualTime, animDt);
+    hud.update(sim.state, started, followCam.yaw, rawDt);
+  } else {
+    ratRig.updateForEvening2(e2Sim.state, visualTime, animDt);
+    evening2World.update(e2Sim.state, visualTime);
+    workerRig.update(calmWorkerIdleState, visualTime, animDt);
+    hud.updateEvening2(e2Sim.state, started, rawDt);
+  }
+
+  followCam.update(activeRatPos(), rawDt, false, activeSprinting());
   debugView.update(sim.state, followCam.last, fps, viewportW, viewportH);
 
   renderer.render(scene, followCam.camera);

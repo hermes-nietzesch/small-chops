@@ -80,3 +80,12 @@ export function getLevel(): Level {
   };
   return cached;
 }
+
+/** Build a level variant with additional solid movement blockers (e.g., Evening 2 board & ledge). */
+export function buildVariantLevel(extraStatics: readonly Rect[]): Level {
+  const base = getLevel();
+  return {
+    ...base,
+    statics: [...base.statics, ...extraStatics],
+  };
+}

@@ -1,17 +1,27 @@
 import { SPRINT, TEAR } from '../config';
+import { type Evening2Event, type Evening2PromptId, type Evening2State, evening2Prompts } from '../sim/evening2';
 import { wrapAngle } from '../sim/geometry';
 import { type Portion, type PromptId, type SimEvent, type SimState, prompts } from '../sim/sim';
 
+export type EveningId = 1 | 2;
+
 export type HudCallbacks = {
+  initialEvening?: EveningId;
   onStartOrResume(): void;
   onReplay(): void;
   onToggleMute(): boolean;
+  onSelectEvening?(evening: EveningId): void;
 };
 
 const PROMPT_LABELS: Record<PromptId, string> = {
   pickup: '[E] Pick up',
   drop: '[E] Drop',
   tear: '[Hold R] Tear',
+};
+
+const E2_PROMPT_LABELS: Record<Evening2PromptId, string> = {
+  biteCloth: '[E] Bite cloth',
+  releaseCloth: '[E] Release',
 };
 
 export class Hud {
@@ -33,15 +43,19 @@ export class Hud {
   private readonly suspicionFill: HTMLDivElement;
   private readonly toastEl: HTMLDivElement;
   private readonly startOverlay: HTMLDivElement;
+  private readonly eyebrowEl: HTMLDivElement;
+  private readonly startLeadEl: HTMLParagraphElement;
   private readonly pauseOverlay: HTMLDivElement;
   private readonly endOverlay: HTMLDivElement;
   private readonly endTitleEl: HTMLDivElement;
   private readonly endSubEl: HTMLDivElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly eveningButtons: HTMLButtonElement[] = [];
 
   private toastTimer = 0;
 
   constructor(parent: HTMLElement, callbacks: HudCallbacks) {
+    const initialEvening: EveningId = callbacks.initialEvening ?? 1;
     this.root = document.createElement('div');
     this.root.id = 'hud-root';
 
@@ -54,7 +68,7 @@ export class Hud {
     // Top-left minimal objective & optional drag-look hint
     this.objectiveEl = document.createElement('div');
     this.objectiveEl.className = 'hud-objective';
-    this.objectiveEl.textContent = 'Bring food home.';
+    this.objectiveEl.textContent = initialEvening === 2 ? 'Bring the other rat home.' : 'Bring food home.';
     this.root.appendChild(this.objectiveEl);
 
     this.dragHintEl = document.createElement('div');
@@ -133,25 +147,56 @@ export class Hud {
     this.toastEl.hidden = true;
     this.root.appendChild(this.toastEl);
 
+    const buildEveningRow = () => {
+      const row = document.createElement('div');
+      row.className = 'evening-switch';
+      for (const [id, label] of [
+        [2, 'Evening 2 · Rescue'],
+        [1, 'Evening 1 · Bread'],
+      ] as [EveningId, string][]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'evening-pill';
+        b.dataset.evening = String(id);
+        b.textContent = label;
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          callbacks.onSelectEvening?.(id);
+        });
+        this.eveningButtons.push(b);
+        row.appendChild(b);
+      }
+      return row;
+    };
+
     // Start overlay
     this.startOverlay = document.createElement('div');
     this.startOverlay.className = 'overlay overlay-modal';
-    this.startOverlay.innerHTML = `
-      <div class="card">
-        <div class="eyebrow">Evening 1 · The Heel of the Loaf</div>
-        <h1>Small Chops</h1>
-        <p class="lead">Bring food home.</p>
-        <div class="controls-grid">
-          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
-          <span><kbd>Shift</kbd> Sprint / Scuttle</span>
-          <span><kbd>Mouse</kbd> Look</span>
-          <span><kbd>E</kbd> Pick up / Drop</span>
-          <span><kbd>Esc</kbd> Pause</span>
-          <span><kbd>M</kbd> Mute</span>
-        </div>
-        <button type="button" class="btn-primary" data-action="start">Click to Play</button>
+    const startCard = document.createElement('div');
+    startCard.className = 'card';
+    startCard.innerHTML = `
+      <div class="eyebrow"></div>
+      <h1>Small Chops</h1>
+      <p class="lead"></p>
+      <div class="controls-grid">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
+        <span><kbd>Shift</kbd> Sprint / Scuttle</span>
+        <span><kbd>Mouse</kbd> Look</span>
+        <span><kbd>E</kbd> Bite / Grab / Release</span>
+        <span><kbd>Esc</kbd> Pause</span>
+        <span><kbd>M</kbd> Mute</span>
       </div>
     `;
+    this.eyebrowEl = startCard.querySelector('.eyebrow') as HTMLDivElement;
+    this.startLeadEl = startCard.querySelector('.lead') as HTMLParagraphElement;
+    startCard.appendChild(buildEveningRow());
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn-primary';
+    startBtn.dataset.action = 'start';
+    startBtn.textContent = 'Click to Play';
+    startCard.appendChild(startBtn);
+    this.startOverlay.appendChild(startCard);
     this.startOverlay.addEventListener('click', () => callbacks.onStartOrResume());
     this.root.appendChild(this.startOverlay);
 
@@ -159,16 +204,21 @@ export class Hud {
     this.pauseOverlay = document.createElement('div');
     this.pauseOverlay.className = 'overlay overlay-modal';
     this.pauseOverlay.hidden = true;
-    this.pauseOverlay.innerHTML = `
-      <div class="card">
-        <h2>Paused</h2>
-        <p class="lead">Patrol and suspicion are paused.</p>
-        <div class="btn-row">
-          <button type="button" class="btn-primary" data-action="resume">Click to Resume</button>
-          <button type="button" class="btn-secondary" data-action="replay">Replay</button>
-        </div>
-      </div>
+    const pauseCard = document.createElement('div');
+    pauseCard.className = 'card';
+    pauseCard.innerHTML = `
+      <h2>Paused</h2>
+      <p class="lead">Patrol and simulation are paused.</p>
     `;
+    pauseCard.appendChild(buildEveningRow());
+    const pauseBtnRow = document.createElement('div');
+    pauseBtnRow.className = 'btn-row';
+    pauseBtnRow.innerHTML = `
+      <button type="button" class="btn-primary" data-action="resume">Click to Resume</button>
+      <button type="button" class="btn-secondary" data-action="replay">Replay</button>
+    `;
+    pauseCard.appendChild(pauseBtnRow);
+    this.pauseOverlay.appendChild(pauseCard);
     this.pauseOverlay.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target?.dataset.action === 'replay') {
@@ -180,7 +230,7 @@ export class Hud {
     });
     this.root.appendChild(this.pauseOverlay);
 
-    // Delivery ending bar
+    // Ending bar
     this.endOverlay = document.createElement('div');
     this.endOverlay.className = 'overlay overlay-ending';
     this.endOverlay.hidden = true;
@@ -190,6 +240,8 @@ export class Hud {
     this.endTitleEl.className = 'end-title';
     this.endSubEl = document.createElement('div');
     this.endSubEl.className = 'end-sub';
+    const endActions = document.createElement('div');
+    endActions.className = 'btn-row';
     const replayBtn = document.createElement('button');
     replayBtn.type = 'button';
     replayBtn.className = 'btn-primary';
@@ -198,11 +250,28 @@ export class Hud {
       e.stopPropagation();
       callbacks.onReplay();
     });
-    endCard.append(this.endTitleEl, this.endSubEl, replayBtn);
+    endActions.appendChild(replayBtn);
+    endCard.append(this.endTitleEl, this.endSubEl, buildEveningRow(), endActions);
     this.endOverlay.appendChild(endCard);
     this.root.appendChild(this.endOverlay);
 
+    this.setEvening(initialEvening);
     parent.appendChild(this.root);
+  }
+
+  setEvening(evening: EveningId) {
+    if (evening === 2) {
+      this.eyebrowEl.textContent = 'Evening 2 · The Wrong Side of the Wall';
+      this.startLeadEl.textContent = "Follow yesterday's shortcut.";
+      this.objectiveEl.textContent = 'Bring the other rat home.';
+    } else {
+      this.eyebrowEl.textContent = 'Evening 1 · The Heel of the Loaf';
+      this.startLeadEl.textContent = 'Bring food home.';
+      this.objectiveEl.textContent = 'Bring food home.';
+    }
+    for (const btn of this.eveningButtons) {
+      btn.classList.toggle('is-active', Number(btn.dataset.evening) === evening);
+    }
   }
 
   setMutedLabel(muted: boolean) {
@@ -230,11 +299,20 @@ export class Hud {
     }
   }
 
+  consumeEvening2Events(events: readonly Evening2Event[]) {
+    for (const e of events) {
+      if (e.type === 'clothDeployed') {
+        this.showToast('Cloth draped — companion climbing down!', 2.4, true);
+      }
+    }
+  }
+
   update(state: SimState, started: boolean, cameraYaw: number, dt: number) {
     // Overlays
     this.startOverlay.hidden = started;
     this.pauseOverlay.hidden = !started || !state.paused || state.mode !== 'playing';
     this.endOverlay.hidden = state.mode !== 'delivered';
+    this.objectiveEl.textContent = 'Bring food home.';
     this.objectiveEl.hidden = !started || state.mode === 'delivered';
 
     if (state.mode === 'delivered') {
@@ -302,7 +380,7 @@ export class Hud {
       this.tearBarFill.style.width = '0%';
     }
 
-    // Stamina bar (only shown while sprinting or recovering)
+    // Stamina bar
     const stamFrac = state.rat.stamina / SPRINT.maxStamina;
     if (started && state.mode === 'playing' && !state.paused && (state.rat.sprinting || stamFrac < 0.99)) {
       this.staminaWrap.hidden = false;
@@ -312,7 +390,7 @@ export class Hud {
       this.staminaWrap.hidden = true;
     }
 
-    // Directional suspicion / pursuit indicator pointing toward worker relative to camera yaw
+    // Directional suspicion indicator
     if (started && state.mode === 'playing' && (state.suspicion > 0.01 || chasing || searching)) {
       this.suspicionWrap.hidden = false;
       this.suspicionArc.classList.toggle('is-chase', chasing);
@@ -326,7 +404,49 @@ export class Hud {
       this.suspicionWrap.hidden = true;
     }
 
-    // Toast fade timer
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toastEl.hidden = true;
+    }
+  }
+
+  updateEvening2(state: Evening2State, started: boolean, dt: number) {
+    this.startOverlay.hidden = started;
+    this.pauseOverlay.hidden = !started || !state.paused || state.mode !== 'playing';
+    this.endOverlay.hidden = state.mode !== 'rescued';
+
+    this.objectiveEl.textContent = 'Bring the other rat home.';
+    this.objectiveEl.hidden = !started || !state.objectiveRevealed || state.mode === 'rescued';
+
+    if (state.mode === 'rescued') {
+      this.endTitleEl.textContent = 'Together in Cover';
+      this.endSubEl.textContent = 'Both rats reached the safe pocket.';
+    }
+
+    this.vignetteEl.hidden = true;
+    this.alertBanner.hidden = true;
+    this.tearBarWrap.hidden = true;
+    this.suspicionWrap.hidden = true;
+
+    const activePrompts = started ? evening2Prompts(state) : [];
+    if (activePrompts.length === 0) {
+      this.promptsEl.innerHTML = '';
+    } else {
+      const html = activePrompts
+        .map((id) => `<span class="prompt-pill">${E2_PROMPT_LABELS[id]}</span>`)
+        .join('');
+      if (this.promptsEl.innerHTML !== html) this.promptsEl.innerHTML = html;
+    }
+
+    const stamFrac = state.rat.stamina / SPRINT.maxStamina;
+    if (started && state.mode === 'playing' && !state.paused && (state.rat.sprinting || stamFrac < 0.99)) {
+      this.staminaWrap.hidden = false;
+      this.staminaWrap.classList.toggle('is-exhausted', state.rat.exhausted);
+      this.staminaFill.style.width = `${Math.max(0, Math.min(100, stamFrac * 100)).toFixed(1)}%`;
+    } else {
+      this.staminaWrap.hidden = true;
+    }
+
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.toastEl.hidden = true;

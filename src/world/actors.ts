@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { CLEARANCE, ROOM, type Vec2 } from '../config';
+import type { Evening2State } from '../sim/evening2';
 import { heelBitePoint, type Portion, type SimEvent, type SimState } from '../sim/sim';
 import type { KitchenTextures } from './textures';
 
 // ---------------------------------------------------------------------------
 // Articulated protagonist & family rats (local +X = nose forward, +Z = right)
 // ---------------------------------------------------------------------------
-function createRatMesh(
+export function createRatMesh(
   tex: KitchenTextures,
   scale = 1,
   furHex = 0xb89d84,
@@ -249,7 +250,6 @@ export class RatRig {
     }
 
     const holdingHeel = state.food.held && state.food.portion === 'heel';
-    const holdingPiece = state.food.held && state.food.portion === 'piece';
     const sprinting = r.sprinting && r.moving;
     const movingAmt = Math.min(1, r.speed / 2.2);
 
@@ -259,58 +259,123 @@ export class RatRig {
     const stride = this.walkCycle;
 
     if (holdingHeel) {
-      // Bite locked onto nearest crust edge; braced low posture & short backward steps
       const bite = heelBitePoint(r.pos, state.food.pos, state.food.yaw);
-      const biteDist = Math.hypot(bite.x - r.pos.x, bite.z - r.pos.z);
-      const gripOffsetX = Math.max(-0.22, Math.min(0.28, biteDist - 0.9));
-      const heave = Math.sin(stride * 2) * 0.022 * movingAmt;
-      const tearJitter = state.tear.progress > 0 ? Math.sin(time * 38) * 0.05 : 0;
-
-      this.rig.body.scale.set(state.taut ? 1.05 : 1.0, 0.91, 1.05);
-      this.rig.body.position.set(gripOffsetX + heave, 0.01 + Math.abs(Math.sin(stride)) * 0.035 * movingAmt, 0);
-      this.rig.body.rotation.z = 0.065 + movingAmt * Math.sin(stride * 2) * 0.03;
-
-      this.rig.head.rotation.z =
-        state.tear.progress > 0 ? -0.26 + Math.sin(time * 32) * 0.14 : -0.22 - (state.taut ? 0.04 : 0);
-      this.rig.head.rotation.y = tearJitter * 2.8;
-
-      this.rig.paws.forEach((p, idx) => {
-        const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
-        const baseX = idx < 2 ? 0.3 : -0.34;
-        p.position.x = baseX + Math.sin(phase) * 0.125 * movingAmt;
-        p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * 0.06 * movingAmt;
-      });
-
-      this.rig.tail.forEach((joint, i) => {
-        const amp = (0.03 + i * 0.016) * (0.25 + movingAmt * 0.65);
-        joint.rotation.y = Math.sin(stride * 0.85 - i * 0.65 + time * 1.4) * amp;
-      });
+      this.applyPullPose(r, time, dt, stride, movingAmt, stepDist, sprinting, bite, state.taut, state.tear.progress > 0);
     } else {
-      // Free scurrying or carrying the torn piece lifted forward between the teeth
-      this.rig.body.scale.set(sprinting ? 1.12 : 1, sprinting ? 0.86 : 1, sprinting ? 0.94 : 1);
-      const bob = Math.abs(Math.sin(stride)) * (sprinting ? 0.13 : 0.09) * movingAmt;
-      this.rig.body.position.set(sprinting ? 0.08 : 0, bob, 0);
-      this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * (sprinting ? 0.09 : 0.05);
-
-      const liftBase = holdingPiece ? 0.11 : 0;
-      this.rig.head.rotation.z = sprinting
-        ? liftBase - 0.05 + Math.sin(stride * 2) * 0.05
-        : liftBase + Math.sin(time * 3.1) * 0.04;
-      this.rig.head.rotation.y = 0;
-
-      this.rig.paws.forEach((p, idx) => {
-        const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
-        const baseX = idx < 2 ? 0.3 : -0.34;
-        const reach = sprinting ? 0.24 : 0.17;
-        p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
-        p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.14 : 0.1) * movingAmt;
-      });
-
-      this.rig.tail.forEach((joint, i) => {
-        const amp = (0.045 + i * 0.022) * (0.35 + movingAmt * (sprinting ? 1.15 : 0.8));
-        joint.rotation.y = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.65 + time * 1.4) * amp;
-      });
+      this.applyFreePose(r, time, dt, stride, movingAmt, sprinting, state.food.held && state.food.portion === 'piece');
     }
+  }
+
+  updateForEvening2(state: Evening2State, time: number, dt = 0) {
+    const r = state.rat;
+    this.rig.root.position.set(r.pos.x, 0, r.pos.z);
+    this.rig.root.rotation.y = -r.heading;
+
+    let stepDist = 0;
+    let moveDot = 1;
+    if (this.hasPrevPos) {
+      const dx = r.pos.x - this.prevPos.x;
+      const dz = r.pos.z - this.prevPos.z;
+      stepDist = Math.hypot(dx, dz);
+      if (stepDist > 1e-5) {
+        moveDot = (dx * Math.cos(r.heading) + dz * Math.sin(r.heading)) / stepDist;
+      }
+    }
+    this.prevPos = { x: r.pos.x, z: r.pos.z };
+    this.hasPrevPos = true;
+
+    const holdingCloth = state.cloth.held && !state.cloth.deployed;
+    const sprinting = r.sprinting && r.moving;
+    const movingAmt = Math.min(1, r.speed / 2.2);
+    const cycleFreq = holdingCloth ? 6.2 : sprinting ? 5.6 : 4.2;
+    const stepSign = holdingCloth && moveDot < -0.15 ? -1 : 1;
+    this.walkCycle += stepDist * cycleFreq * stepSign;
+
+    if (holdingCloth) {
+      this.applyPullPose(r, time, dt, this.walkCycle, movingAmt, stepDist, sprinting, state.cloth.tip, state.taut, false);
+    } else {
+      this.applyFreePose(r, time, dt, this.walkCycle, movingAmt, sprinting, false);
+    }
+  }
+
+  private applyPullPose(
+    r: SimState['rat'],
+    time: number,
+    dt: number,
+    stride: number,
+    movingAmt: number,
+    _stepDist: number,
+    sprinting: boolean,
+    bite: Vec2,
+    taut: boolean,
+    tearing: boolean,
+  ) {
+    const biteDist = Math.hypot(bite.x - r.pos.x, bite.z - r.pos.z);
+    const gripOffsetX = Math.max(-0.22, Math.min(0.28, biteDist - 0.9));
+    const heave = Math.sin(stride * 2) * 0.022 * movingAmt;
+    const tearJitter = tearing ? Math.sin(time * 38) * 0.05 : 0;
+
+    this.rig.body.scale.set(taut ? 1.05 : 1.0, 0.91, 1.05);
+    this.rig.body.position.set(gripOffsetX + heave, 0.01 + Math.abs(Math.sin(stride)) * 0.035 * movingAmt, 0);
+    this.rig.body.rotation.z = 0.065 + movingAmt * Math.sin(stride * 2) * 0.03;
+
+    this.rig.head.rotation.z = tearing ? -0.26 + Math.sin(time * 32) * 0.14 : -0.22 - (taut ? 0.04 : 0);
+    this.rig.head.rotation.y = tearJitter * 2.8;
+
+    this.rig.paws.forEach((p, idx) => {
+      const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
+      const baseX = idx < 2 ? 0.3 : -0.34;
+      p.position.x = baseX + Math.sin(phase) * 0.125 * movingAmt;
+      p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * 0.06 * movingAmt;
+    });
+
+    this.rig.tail.forEach((joint, i) => {
+      const amp = (0.03 + i * 0.016) * (0.25 + movingAmt * 0.65);
+      joint.rotation.y = Math.sin(stride * 0.85 - i * 0.65 + time * 1.4) * amp;
+    });
+
+    if (sprinting && dt > 0) {
+      this.dustCooldown -= dt;
+      if (this.dustCooldown <= 0) {
+        this.spawnDust(r.pos, r.heading);
+        this.dustCooldown = 0.075;
+      }
+    }
+    this.updateDust(dt);
+  }
+
+  private applyFreePose(
+    r: SimState['rat'],
+    time: number,
+    dt: number,
+    stride: number,
+    movingAmt: number,
+    sprinting: boolean,
+    liftingPiece: boolean,
+  ) {
+    this.rig.body.scale.set(sprinting ? 1.12 : 1, sprinting ? 0.86 : 1, sprinting ? 0.94 : 1);
+    const bob = Math.abs(Math.sin(stride)) * (sprinting ? 0.13 : 0.09) * movingAmt;
+    this.rig.body.position.set(sprinting ? 0.08 : 0, bob, 0);
+    this.rig.body.rotation.z = movingAmt * Math.sin(stride * 2) * (sprinting ? 0.09 : 0.05);
+
+    const liftBase = liftingPiece ? 0.11 : 0;
+    this.rig.head.rotation.z = sprinting
+      ? liftBase - 0.05 + Math.sin(stride * 2) * 0.05
+      : liftBase + Math.sin(time * 3.1) * 0.04;
+    this.rig.head.rotation.y = 0;
+
+    this.rig.paws.forEach((p, idx) => {
+      const phase = stride + (idx === 0 || idx === 3 ? 0 : Math.PI);
+      const baseX = idx < 2 ? 0.3 : -0.34;
+      const reach = sprinting ? 0.24 : 0.17;
+      p.position.x = baseX + Math.sin(phase) * reach * movingAmt;
+      p.position.y = 0.06 + Math.max(0, Math.cos(phase)) * (sprinting ? 0.14 : 0.1) * movingAmt;
+    });
+
+    this.rig.tail.forEach((joint, i) => {
+      const amp = (0.045 + i * 0.022) * (0.35 + movingAmt * (sprinting ? 1.15 : 0.8));
+      joint.rotation.y = Math.sin(stride * (sprinting ? 1.15 : 0.85) - i * 0.65 + time * 1.4) * amp;
+    });
 
     if (sprinting && dt > 0) {
       this.dustCooldown -= dt;
@@ -544,6 +609,7 @@ export class BreadRig {
   private readonly crumbGroup = new THREE.Group();
   private readonly crumbGeo = new THREE.BoxGeometry(0.11, 0.09, 0.11);
   private readonly crumbMat: THREE.MeshLambertMaterial;
+  private enabled = true;
 
   constructor(scene: THREE.Scene, tex: KitchenTextures) {
     this.heelMesh = createHeelGroup(tex, false);
@@ -585,6 +651,16 @@ export class BreadRig {
     this.crumbs.length = 0;
   }
 
+  setVisible(visible: boolean) {
+    this.enabled = visible;
+    this.crumbGroup.visible = visible;
+    if (!visible) {
+      this.heelMesh.visible = false;
+      this.pieceMesh.visible = false;
+      this.remainderMesh.visible = false;
+    }
+  }
+
   consumeEvents(events: readonly SimEvent[]) {
     for (const e of events) {
       if (e.type === 'crumbs') this.spawnCrumbs(e.pos, e.strength);
@@ -599,6 +675,12 @@ export class BreadRig {
     hidePieceForSharing = false,
     ratMouthPos?: THREE.Vector3,
   ) {
+    if (!this.enabled) {
+      this.heelMesh.visible = false;
+      this.pieceMesh.visible = false;
+      this.remainderMesh.visible = false;
+      return;
+    }
     const f = state.food;
     const isHeel = f.portion === 'heel';
     this.heelMesh.visible = isHeel;
@@ -691,6 +773,14 @@ export class FamilyRig {
     this.pups[1].root.position.set(cx + 0.55, 0, -2.35);
     this.pups[1].root.rotation.y = -Math.PI / 2 - 0.25;
     for (const m of this.sharedMorsels) m.visible = false;
+  }
+
+  setVisible(visible: boolean) {
+    this.waiter.root.visible = visible;
+    for (const p of this.pups) p.root.visible = visible;
+    if (!visible) {
+      for (const m of this.sharedMorsels) m.visible = false;
+    }
   }
 
   update(state: SimState, dt: number, time: number): boolean {
