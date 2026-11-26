@@ -151,6 +151,7 @@ function replayGame() {
   breadRig.clearCrumbs();
   familyRig.reset();
   followCam.reset();
+  hud.clearTransient();
   syncEveningSceneVisibility();
   followCam.update(activeRatPos(), 0, true);
   started = true;
@@ -171,6 +172,7 @@ function selectEvening(evening: EveningId) {
     sim.setPaused(true);
     e2Sim.setPaused(true);
     followCam.reset();
+    hud.clearTransient();
     syncEveningSceneVisibility();
     followCam.update(activeRatPos(), 0, true);
   }

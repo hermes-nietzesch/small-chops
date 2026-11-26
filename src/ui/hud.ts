@@ -289,6 +289,15 @@ export class Hud {
     this.toastTimer = duration;
   }
 
+  clearTransient() {
+    this.toastTimer = 0;
+    this.toastEl.textContent = '';
+    this.toastEl.hidden = true;
+    this.alertBanner.hidden = true;
+    this.vignetteEl.hidden = true;
+    this.promptsEl.innerHTML = '';
+  }
+
   consumeEvents(events: readonly SimEvent[]) {
     for (const e of events) {
       if (e.type === 'caught') {
