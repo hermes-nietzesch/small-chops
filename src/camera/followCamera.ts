@@ -124,7 +124,7 @@ export class FollowCamera {
     this.camera.updateProjectionMatrix();
   }
 
-  update(target: Vec2, dt: number, snap = false, sprinting = false, renderYawOffset = 0) {
+  update(target: Vec2, dt: number, snap = false, sprinting = false, renderYawOffset = 0, extraDist = 0) {
     // Subtle FOV widening during frantic rat sprint
     const targetFov = sprinting && !this.fixedShot ? CAMERA.fovY + 4.5 : CAMERA.fovY;
     const nextFov = snap ? targetFov : this.smoothFov + (targetFov - this.smoothFov) * (1 - Math.exp(-8 * dt));
@@ -146,7 +146,7 @@ export class FollowCamera {
     else this.smoothYawOffset += (renderYawOffset - this.smoothYawOffset) * (1 - Math.exp(-5.5 * dt));
     const camYaw = this.yaw + this.smoothYawOffset;
 
-    const full = solveCamera(target, camYaw, this.pitch);
+    const full = solveCamera(target, camYaw, this.pitch, CAMERA.distance + extraDist);
     // Pull-in is immediate (never inside walls); easing back out is smoothed.
     if (snap || full.distance < this.smoothDist) this.smoothDist = full.distance;
     else this.smoothDist += (full.distance - this.smoothDist) * (1 - Math.exp(-CAMERA.positionLerp * 0.4 * dt));

@@ -14,7 +14,7 @@ import {
   throatMinZ,
 } from '../config';
 import { resolvePenetration, sweepBody } from './collision';
-import { approachAngle, angleOf, circleInUnion, dist, pointInRect } from './geometry';
+import { approachAngle, angleOf, circleInUnion, dist, pointInRect, segmentBlocked } from './geometry';
 import { type Level, buildVariantLevel } from './level';
 import { type RatState, type SimInput, RAT_SHAPE } from './sim';
 import { type WorkerPose, workerPoseAt } from './worker';
@@ -159,6 +159,7 @@ export type Evening2State = {
   detections: number;
   reunionCommitted: boolean;
   reunionSnapshot: Evening2Snapshot | null;
+  followTrail: Vec2[];
   events: Evening2Event[];
 };
 
@@ -214,6 +215,7 @@ export function initialEvening2State(): Evening2State {
     detections: 0,
     reunionCommitted: false,
     reunionSnapshot: null,
+    followTrail: [],
     events: [],
   };
 }
@@ -261,6 +263,111 @@ function clampToSafeBreadSpot(pos: Vec2): Vec2 {
     x: Math.max(r.minX + 0.7, Math.min(r.maxX - 0.7, pos.x)),
     z: Math.max(r.minZ + 0.7, Math.min(r.maxZ - 0.9, pos.z)),
   };
+}
+
+/** True when a straight corridor of width `2 * halfWidth` is clear of statics between `a` and `b`. */
+function hasCorridorClearance(a: Vec2, b: Vec2, blockers: readonly Rect[], halfWidth = CLEARANCE.ratRadius * 0.85): boolean {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dz);
+  if (len <= 1e-4) return true;
+  if (segmentBlocked(a, b, blockers)) return false;
+  if (halfWidth <= 1e-4) return true;
+  const nx = -dz / len;
+  const nz = dx / len;
+  return (
+    !segmentBlocked(
+      { x: a.x + nx * halfWidth, z: a.z + nz * halfWidth },
+      { x: b.x + nx * halfWidth, z: b.z + nz * halfWidth },
+      blockers,
+    ) &&
+    !segmentBlocked(
+      { x: a.x - nx * halfWidth, z: a.z - nz * halfWidth },
+      { x: b.x - nx * halfWidth, z: b.z - nz * halfWidth },
+      blockers,
+    )
+  );
+}
+
+/**
+ * Compute a staggered follow/settle point (~1.85 back, ~1.05 sideways from the path axis)
+ * anchored to the approach trail rather than rat.heading so turning to glance back never
+ * spins the companion behind the player, while keeping both rats visually separated.
+ */
+function chooseShoulderSettlePos(
+  ratPos: Vec2,
+  ratHeading: number,
+  compPos: Vec2,
+  trail: readonly Vec2[],
+  level: Level,
+  requireInPocket?: (p: Vec2) => boolean,
+): Vec2 {
+  let tx = Math.cos(ratHeading);
+  let tz = Math.sin(ratHeading);
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const dx = ratPos.x - trail[i].x;
+    const dz = ratPos.z - trail[i].z;
+    const d = Math.hypot(dx, dz);
+    if (d >= 1.1) {
+      tx = dx / d;
+      tz = dz / d;
+      break;
+    }
+  }
+  const bx = -tx;
+  const bz = -tz;
+  const rx = -bz;
+  const rz = bx;
+
+  const candidates: Vec2[] = [];
+  const offsets: [number, number][] = requireInPocket
+    ? [
+        [0, 1.65],
+        [0, -1.65],
+        [-1.65, 0.85],
+        [-1.65, -0.85],
+        [1.78, 1.05],
+        [1.78, -1.05],
+        [1.95, 0],
+        [-1.95, 0],
+      ]
+    : [
+        [1.78, 1.05],
+        [1.78, -1.05],
+        [1.95, 0],
+      ];
+  for (const [back, side] of offsets) {
+    const raw = { x: ratPos.x + bx * back + rx * side, z: ratPos.z + bz * back + rz * side };
+    const resolved = resolvePenetration({ pos: raw, yaw: 0 }, RAT_SHAPE, level.statics).pos;
+    if (
+      dist(resolved, raw) < 0.28 &&
+      dist(resolved, ratPos) >= 1.4 &&
+      hasCorridorClearance(ratPos, resolved, level.statics, 0.34) &&
+      (!requireInPocket || requireInPocket(resolved))
+    ) {
+      candidates.push(resolved);
+    }
+  }
+  if (candidates.length > 0) {
+    let best = candidates[0];
+    let bestD = dist(compPos, best);
+    for (let i = 1; i < candidates.length; i++) {
+      const d = dist(compPos, candidates[i]);
+      if (d < bestD) {
+        best = candidates[i];
+        bestD = d;
+      }
+    }
+    return best;
+  }
+  if (requireInPocket) {
+    // Deep pocket fallback so companion never gets left protruding into an exposed doorway
+    const deep = { x: ratPos.x + (ratPos.x < 0 ? -1.4 : 1.4), z: ratPos.z };
+    const resolvedDeep = resolvePenetration({ pos: deep, yaw: 0 }, RAT_SHAPE, level.statics).pos;
+    if (requireInPocket(resolvedDeep)) return resolvedDeep;
+  }
+  const fallback = { x: ratPos.x + bx * 1.85, z: ratPos.z + bz * 1.85 };
+  return resolvePenetration({ pos: fallback, yaw: 0 }, RAT_SHAPE, level.statics).pos;
 }
 
 export class Evening2Simulation {
@@ -457,12 +564,12 @@ export class Evening2Simulation {
     s.ratVisible = aiHost.ratVisible;
     s.detections = aiHost.detections;
 
-    // 6. Arrival home together across the exposed crossing.
+    // 6. Arrival home together ("Together in Cover"): triggers only once BOTH rats reach Nest pocket safety.
     if (
       s.reunionCommitted &&
       s.companion.phase === 'escorting' &&
-      pointInRect(s.rat.pos, EVENING2.playerHomeRect) &&
-      pointInRect(s.companion.pos, EVENING2.companionHomeRect)
+      inNestPocket(s.rat.pos) &&
+      inNestPocket(s.companion.pos)
     ) {
       s.mode = 'home';
       s.events.push({ type: 'home' });
@@ -478,6 +585,7 @@ export class Evening2Simulation {
     s.worker = workerPoseAt(0);
     s.suspicion = 0;
     s.ratVisible = false;
+    s.followTrail = [];
     s.rat.moving = false;
     s.rat.sprinting = false;
     s.rat.speed = 0;
@@ -652,41 +760,48 @@ export class Evening2Simulation {
           rat: { pos: snapRatPos, heading: s.rat.heading },
           companion: { pos: snapCompPos, heading: snapCompHeading },
         };
+        s.followTrail = [{ x: s.rat.pos.x, z: s.rat.pos.z }];
         c.phase = 'escorting';
         s.events.push({ type: 'reunionCheckpoint' });
       }
     } else if (c.phase === 'escorting') {
       c.y = 0;
       c.pitch = 0;
+
+      // Record breadcrumbs around table legs and crate corners so the companion reliably clears them.
+      const lastTrail = s.followTrail[s.followTrail.length - 1];
+      if (!lastTrail || dist(lastTrail, s.rat.pos) >= 0.45) {
+        s.followTrail.push({ x: s.rat.pos.x, z: s.rat.pos.z });
+        if (s.followTrail.length > 28) s.followTrail.shift();
+      }
+      while (s.followTrail.length > 1 && dist(c.pos, s.followTrail[0]) < 0.75) {
+        s.followTrail.shift();
+      }
+
       const playerInCover = pointInCoverVolume(s.rat.pos);
       const compInCover = pointInCoverVolume(c.pos);
 
       if (playerInCover && compInCover) {
-        // Wait inside cover while the player watches the worker; walk along together inside either large pocket
+        // Wait inside cover while the player watches the worker; maintain non-overlapping shoulder spacing
+        const sep = dist(c.pos, s.rat.pos);
+        const needsNestFinish = inNestPocket(s.rat.pos) && !inNestPocket(c.pos);
         let waitTarget: Vec2 | null = null;
-        if (pointInRect(s.rat.pos, EVENING2.playerHomeRect) && c.pos.x < -8.5) {
-          waitTarget = {
-            x: Math.max(ROOM.nestOpening.minX + 0.5, Math.min(ROOM.nestOpening.maxX - 0.5, s.rat.pos.x + 0.85)),
-            z: Math.max(NEST_DELIVERY.minZ + 0.4, Math.min(NEST_DELIVERY.maxZ + 0.4, s.rat.pos.z + 0.15)),
-          };
-        } else if (dist(c.pos, s.rat.pos) > 2.2) {
-          if (inNestPocket(s.rat.pos) && c.pos.x < -9.5) {
-            const nr = POCKETS.nest.rects[0];
-            const candidate = {
-              x: Math.max(nr.minX + 0.7, Math.min(nr.maxX - 0.7, s.rat.pos.x + 0.85)),
-              z: Math.max(nr.minZ + 0.7, Math.min(nr.maxZ - 0.9, s.rat.pos.z + 0.3)),
-            };
+        if (needsNestFinish || sep < 1.42 || sep > 2.65) {
+          if (inNestPocket(s.rat.pos) && c.pos.x < -8.5) {
+            const candidate = chooseShoulderSettlePos(s.rat.pos, s.rat.heading, c.pos, s.followTrail, level, inNestPocket);
             if (pointInCoverVolume(candidate)) waitTarget = candidate;
-          } else if (inBreadPocket(s.rat.pos) && c.pos.x > 9.5) {
-            const candidate = clampToSafeBreadSpot({ x: s.rat.pos.x - 1.15, z: s.rat.pos.z - 0.4 });
-            if (pointInCoverVolume(candidate)) waitTarget = candidate;
+          } else if (inBreadPocket(s.rat.pos) && c.pos.x > 8.5) {
+            const candidate = clampToSafeBreadSpot(
+              chooseShoulderSettlePos(s.rat.pos, s.rat.heading, c.pos, s.followTrail, level),
+            );
+            if (pointInCoverVolume(candidate) && dist(candidate, s.rat.pos) >= 1.35) waitTarget = candidate;
           }
         }
 
         if (waitTarget && dist(c.pos, waitTarget) > 0.3) {
-          this.moveCompanionSwept(c, waitTarget, EVENING2.companionEscortSpeed, dt, level);
+          this.moveCompanionSwept(c, waitTarget, EVENING2.companionEscortSpeed, dt, level, s.rat.pos);
         } else {
-          // Turn to face player when waiting beside them in cover
+          // Turn to face player cleanly without overlapping
           const toPlayer = { x: s.rat.pos.x - c.pos.x, z: s.rat.pos.z - c.pos.z };
           if (Math.hypot(toPlayer.x, toPlayer.z) > 1e-3) {
             c.heading = approachAngle(c.heading, angleOf(toPlayer), 6 * dt);
@@ -694,15 +809,43 @@ export class Evening2Simulation {
           c.moving = false;
         }
       } else {
-        // Player committed to the exposed crossing (or companion still catching up into cover): follow closely!
-        const behind = {
-          x: s.rat.pos.x - Math.cos(s.rat.heading) * 1.1,
-          z: s.rat.pos.z - Math.sin(s.rat.heading) * 1.1,
-        };
-        const dFollow = dist(c.pos, behind);
-        if (dFollow > 0.32) {
-          const spd = s.rat.sprinting ? SIM.ratSpeed * SPRINT.emptyMultiplier * 1.02 : EVENING2.companionEscortSpeed;
-          this.moveCompanionSwept(c, behind, spd, dt, level);
+        // Follow player across the crossing or clear remaining corner after player pauses:
+        // If player is already inside Nest or Bread pocket cover, ensure settle pulls companion all the way into cover!
+        const coverFilter = inNestPocket(s.rat.pos)
+          ? inNestPocket
+          : inBreadPocket(s.rat.pos)
+            ? inBreadPocket
+            : undefined;
+        const settle = chooseShoulderSettlePos(s.rat.pos, s.rat.heading, c.pos, s.followTrail, level, coverFilter);
+        let navTarget = settle;
+        if (!hasCorridorClearance(c.pos, settle, level.statics)) {
+          // Pick furthest breadcrumb around the corner with clear rat-width corridor
+          let found: Vec2 | null = null;
+          for (let i = s.followTrail.length - 1; i >= 0; i--) {
+            if (hasCorridorClearance(c.pos, s.followTrail[i], level.statics, 0.36)) {
+              found = s.followTrail[i];
+              break;
+            }
+          }
+          if (!found) {
+            for (let i = s.followTrail.length - 1; i >= 0; i--) {
+              if (!segmentBlocked(c.pos, s.followTrail[i], level.statics)) {
+                found = s.followTrail[i];
+                break;
+              }
+            }
+          }
+          if (found) navTarget = found;
+        }
+
+        const dFollow = dist(c.pos, navTarget);
+        const cornerBlocked = navTarget !== settle;
+        if (dFollow > (cornerBlocked ? 0.16 : 0.28)) {
+          const spd =
+            s.rat.sprinting || cornerBlocked
+              ? SIM.ratSpeed * SPRINT.emptyMultiplier * 0.935
+              : EVENING2.companionEscortSpeed;
+          this.moveCompanionSwept(c, navTarget, spd, dt, level, s.rat.pos);
         } else {
           const toPlayer = { x: s.rat.pos.x - c.pos.x, z: s.rat.pos.z - c.pos.z };
           if (Math.hypot(toPlayer.x, toPlayer.z) > 1e-3) {
@@ -718,18 +861,64 @@ export class Evening2Simulation {
     c.speed = travelled / dt;
   }
 
-  private moveCompanionSwept(c: CompanionState, target: Vec2, speed: number, dt: number, level: Level) {
+  private moveCompanionSwept(
+    c: CompanionState,
+    target: Vec2,
+    speed: number,
+    dt: number,
+    level: Level,
+    avoidRat?: Vec2,
+  ) {
     const dToTarget = dist(c.pos, target);
-    const dir = { x: (target.x - c.pos.x) / dToTarget, z: (target.z - c.pos.z) / dToTarget };
+    if (dToTarget <= 1e-4) {
+      c.moving = false;
+      return;
+    }
+    const baseDir = { x: (target.x - c.pos.x) / dToTarget, z: (target.z - c.pos.z) / dToTarget };
     const stepLen = Math.min(dToTarget, speed * dt);
-    const moved = sweepBody(
+
+    let moved = sweepBody(
       { pos: c.pos, yaw: 0 },
       RAT_SHAPE,
-      { x: dir.x * stepLen, z: dir.z * stepLen },
+      { x: baseDir.x * stepLen, z: baseDir.z * stepLen },
       level.statics,
     ).pos;
+    let movedDist = dist(c.pos, moved);
+    let moveDir = baseDir;
+
+    // If grazing a table leg or crate corner stalls straight movement, steer smoothly around the tangent
+    if (stepLen > 0.01 && movedDist < stepLen * 0.22) {
+      const tangentA = { x: -baseDir.z, z: baseDir.x };
+      const tangentB = { x: baseDir.z, z: -baseDir.x };
+      const tryA = sweepBody({ pos: c.pos, yaw: 0 }, RAT_SHAPE, { x: tangentA.x * stepLen, z: tangentA.z * stepLen }, level.statics).pos;
+      const tryB = sweepBody({ pos: c.pos, yaw: 0 }, RAT_SHAPE, { x: tangentB.x * stepLen, z: tangentB.z * stepLen }, level.statics).pos;
+      const gainA = dist(c.pos, target) - dist(tryA, target) + dist(c.pos, tryA) * 0.35;
+      const gainB = dist(c.pos, target) - dist(tryB, target) + dist(c.pos, tryB) * 0.35;
+      if (gainA >= gainB && dist(c.pos, tryA) > movedDist) {
+        moved = tryA;
+        movedDist = dist(c.pos, tryA);
+        moveDir = tangentA;
+      } else if (dist(c.pos, tryB) > movedDist) {
+        moved = tryB;
+        movedDist = dist(c.pos, tryB);
+        moveDir = tangentB;
+      }
+    }
+
+    // Enforce personal-space separation so the two rats never overlap bodies
+    if (avoidRat) {
+      const dRat = dist(moved, avoidRat);
+      const minSep = 1.32;
+      if (dRat > 1e-4 && dRat < minSep) {
+        const push = (minSep - dRat) * 0.65;
+        const awayX = (moved.x - avoidRat.x) / dRat;
+        const awayZ = (moved.z - avoidRat.z) / dRat;
+        moved = sweepBody({ pos: moved, yaw: 0 }, RAT_SHAPE, { x: awayX * push, z: awayZ * push }, level.statics).pos;
+      }
+    }
+
     c.pos = resolvePenetration({ pos: moved, yaw: 0 }, RAT_SHAPE, level.statics).pos;
-    c.heading = approachAngle(c.heading, angleOf(dir), SIM.ratTurnRate * dt);
+    c.heading = approachAngle(c.heading, angleOf(moveDir), SIM.ratTurnRate * dt);
     c.moving = true;
   }
 

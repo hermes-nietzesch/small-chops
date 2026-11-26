@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NEST_DELIVERY, POCKETS, SIM, type Vec2 } from '../../config';
+import { POCKETS, SIM, type Vec2 } from '../../config';
 import {
   EVENING2,
   Evening2Simulation,
@@ -187,18 +187,27 @@ describe('Build check 8: Evening 2 cloth unroll, paw touch, Bread Pocket reunion
     expect(pointInCoverVolume(sim.state.companion.pos)).toBe(true);
     expect(sim.state.detections).toBe(0);
 
-    // 2. Move out onto the exposed crossing; companion follows out of cover behind player
+    // 2. Round the corner beside table-leg-fr (x: 2.75..4.25, z: 13.75..15.25) and pause:
+    // companion must clear the table-leg corner, catch up, maintain non-overlapping shoulder spacing, and settle.
     walkTo(sim, { x: 12.2, z: 8.8 });
-    walkTo(sim, { x: 5.5, z: 8.8 });
+    walkTo(sim, { x: 5.1, z: 14.8 });
+    walkTo(sim, { x: 4.8, z: 12.8 });
+    walkTo(sim, { x: 1.9, z: 13.0 });
+    stepN(sim, 120);
     expect(pointInCoverVolume(sim.state.companion.pos)).toBe(false);
-    expect(dist(sim.state.rat.pos, sim.state.companion.pos)).toBeLessThan(3.2);
+    expect(sim.state.companion.pos.x).toBeLessThan(4.25);
+    expect(sim.state.companion.pos.z).toBeLessThan(13.75);
+    expect(sim.state.companion.moving).toBe(false);
+    const sepAfterLeg = dist(sim.state.rat.pos, sim.state.companion.pos);
+    expect(sepAfterLeg).toBeGreaterThanOrEqual(1.3);
+    expect(sepAfterLeg).toBeLessThan(2.65);
 
-    // 3. Step clearly into worker view -> chase -> catch -> restore BOTH together at Bread Pocket checkpoint!
-    walkTo(sim, { x: 0, z: 12.5 });
+    // 3. Deliberately get caught on the exposed floor after rescue -> hit-stop -> BOTH resume in Bread Pocket
+    // with cloth.deployed still true and crossing available to retry!
+    walkTo(sim, { x: 0, z: 13.2 });
     let caught = false;
     let detectedReset = false;
     for (let i = 0; i < 1200; i++) {
-      // Wait exposed where worker patrols/hunts until stomp or broom lands
       const dx = sim.state.worker.pos.x - sim.state.rat.pos.x;
       const dz = sim.state.worker.pos.z - sim.state.rat.pos.z;
       const d = Math.hypot(dx, dz);
@@ -216,19 +225,27 @@ describe('Build check 8: Evening 2 cloth unroll, paw touch, Bread Pocket reunion
     }
     expect(caught).toBe(true);
     expect(detectedReset).toBe(true);
+    expect(sim.state.mode).toBe('playing');
     expect(sim.state.cloth.deployed).toBe(true);
+    expect(sim.state.reunionCommitted).toBe(true);
+    expect(sim.state.companion.phase).toBe('escorting');
     expect(sim.state.alert.mode).toBe('patrol');
     expect(circleInUnion(sim.state.rat.pos, 0.3, POCKETS.bread.rects)).toBe(true);
     expect(circleInUnion(sim.state.companion.pos, 0.3, POCKETS.bread.rects)).toBe(true);
 
-    // 4. Wait safely in Bread Pocket until worker walks toward hearth facing east (+x), then sprint home together!
+    // 4. Retry crossing: wait safely in Bread Pocket until worker walks toward hearth facing east (+x),
+    // then sprint into Nest Pocket ahead of companion -> Together in Cover triggers ONLY when 2nd rat crosses into safety!
     for (let i = 0; i < 900; i++) {
       if (sim.state.worker.pos.x > 6 && Math.cos(sim.state.worker.yaw) > 0.4) break;
       step(sim);
     }
     walkTo(sim, { x: 12.2, z: 8.8 });
-    walkTo(sim, { x: -12.6, z: 8.8 });
-    walkTo(sim, { x: -13.0, z: -0.4 });
+    walkTo(sim, { x: -11.4, z: 8.8 });
+
+    // Player is inside Nest Pocket while companion is still exposed outside: MUST still be playing!
+    expect(circleInUnion(sim.state.rat.pos, 0.3, POCKETS.nest.rects)).toBe(true);
+    expect(circleInUnion(sim.state.companion.pos, 0.3, POCKETS.nest.rects)).toBe(false);
+    expect(sim.state.mode).toBe('playing');
 
     let arrivedHome = false;
     for (let i = 0; i < 300; i++) {
@@ -237,16 +254,15 @@ describe('Build check 8: Evening 2 cloth unroll, paw touch, Bread Pocket reunion
         arrivedHome = true;
         break;
       }
-    }
-    if (!arrivedHome) {
-      throw new Error(
-        `Did not finish home: mode=${sim.state.mode} rat=(${sim.state.rat.pos.x.toFixed(2)},${sim.state.rat.pos.z.toFixed(2)}) comp=(${sim.state.companion.pos.x.toFixed(2)},${sim.state.companion.pos.z.toFixed(2)}) alert=${sim.state.alert.mode}`,
-      );
+      // Until companion finishes crossing into Nest Pocket, mode remains playing
+      if (!circleInUnion(sim.state.companion.pos, 0.3, POCKETS.nest.rects)) {
+        expect(sim.state.mode).toBe('playing');
+      }
     }
     expect(arrivedHome).toBe(true);
     expect(sim.state.mode).toBe('home');
-    expect(sim.state.rat.pos.z).toBeLessThanOrEqual(NEST_DELIVERY.maxZ);
-    expect(sim.state.companion.pos.x).toBeLessThan(-10);
+    expect(circleInUnion(sim.state.rat.pos, 0.3, POCKETS.nest.rects)).toBe(true);
+    expect(circleInUnion(sim.state.companion.pos, 0.3, POCKETS.nest.rects)).toBe(true);
     expect(SIM.dt).toBeGreaterThan(0);
   });
 });

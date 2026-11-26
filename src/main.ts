@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import './style.css';
-import { CAMERA, ROOM, SIM } from './config';
+import { CAMERA, CUPBOARD, ROOM, SIM } from './config';
 import { FollowCamera } from './camera/followCamera';
 import { DebugView } from './debug/debugView';
-import { Evening2Simulation, canBiteCloth, EVENING2 } from './sim/evening2';
+import { Evening2Simulation, EVENING2, canBiteCloth, getEvening2Level } from './sim/evening2';
+import { pointInRect, segmentBlocked } from './sim/geometry';
 import { Simulation } from './sim/sim';
 import { SoundCues } from './ui/audio';
 import { type EveningId, Hud } from './ui/hud';
@@ -306,12 +307,17 @@ function handleEvening1DeliveryShot() {
 }
 
 function handleEvening2HomeShot() {
-  const cx = (ROOM.nestOpening.minX + ROOM.nestOpening.maxX) / 2;
   const r = e2Sim.state.rat.pos;
   const c = e2Sim.state.companion.pos;
+  const midX = (r.x + c.x) / 2;
+  const midZ = (r.z + c.z) / 2;
+  const underCupboard = midZ < CUPBOARD.footprint.maxZ + 0.4;
+  const camX = Math.max(-15.2, Math.min(-10.8, midX - 2.3));
+  const camZ = Math.min(9.6, midZ + 2.7);
+  const camY = underCupboard ? 1.25 : 2.15;
   followCam.setFixedShot(
-    new THREE.Vector3(cx + 0.8, 2.3, 3.8),
-    new THREE.Vector3((r.x + c.x) / 2, 0.35, Math.min(0.4, (r.z + c.z) / 2)),
+    new THREE.Vector3(camX, camY, camZ),
+    new THREE.Vector3(midX, 0.35, midZ),
   );
   keys.clear();
   dragging = false;
@@ -332,8 +338,8 @@ function handleWorkerFeedback(events: readonly { type: string; pos?: { x: number
   }
 }
 
-function activeCamFraming(): { target: { x: number; z: number }; yawOffset: number } {
-  if (activeEvening !== 2) return { target: sim.state.rat.pos, yawOffset: 0 };
+function activeCamFraming(): { target: { x: number; z: number }; yawOffset: number; extraDist: number } {
+  if (activeEvening !== 2) return { target: sim.state.rat.pos, yawOffset: 0, extraDist: 0 };
   const s = e2Sim.state;
   const climbingOrPaws = s.companion.phase === 'placing_paws' || s.companion.phase === 'climbing_down';
   const inEastLedgeView =
@@ -342,15 +348,38 @@ function activeCamFraming(): { target: { x: number; z: number }; yawOffset: numb
     s.rat.pos.z > 2.2 &&
     s.rat.pos.z < 5.8 &&
     (s.cloth.held || climbingOrPaws || canBiteCloth(s));
-  if (!inEastLedgeView) return { target: s.rat.pos, yawOffset: 0 };
-  const focusX = s.cloth.held
-    ? s.rat.pos.x * 0.58 + s.cloth.tip.x * 0.42
-    : climbingOrPaws
-      ? s.rat.pos.x * 0.28 + s.companion.pos.x * 0.72
-      : s.rat.pos.x * 0.65 + EVENING2.clothAnchor.x * 0.35;
-  // Angle slightly sideways (~0.34 rad) toward the open +z tunnel space so muzzle, unrolling cloth,
-  // bare ledge drop, and companion paws read cleanly without mutating WASD camera-relative axes.
-  return { target: { x: focusX, z: s.rat.pos.z }, yawOffset: 0.34 };
+  if (inEastLedgeView) {
+    const focusX = s.cloth.held
+      ? s.rat.pos.x * 0.58 + s.cloth.tip.x * 0.42
+      : climbingOrPaws
+        ? s.rat.pos.x * 0.28 + s.companion.pos.x * 0.72
+        : s.rat.pos.x * 0.65 + EVENING2.clothAnchor.x * 0.35;
+    // Angle slightly sideways (~0.34 rad) toward the open +z tunnel space so muzzle, unrolling cloth,
+    // bare ledge drop, and companion paws read cleanly without mutating WASD camera-relative axes.
+    return { target: { x: focusX, z: s.rat.pos.z }, yawOffset: 0.34, extraDist: 0 };
+  }
+
+  // Escort crossing framing: pull slightly wider in open kitchen and bias gently toward the companion
+  // so rounding table legs and corner waits keep both rats legible without losing sight of danger.
+  if (s.reunionCommitted && s.companion.phase === 'escorting' && !pointInRect(s.rat.pos, CUPBOARD.footprint)) {
+    const dx = s.companion.pos.x - s.rat.pos.x;
+    const dz = s.companion.pos.z - s.rat.pos.z;
+    const gap = Math.hypot(dx, dz);
+    const extraDist = s.rat.pos.z > 7.2 ? Math.min(1.45, Math.max(0.5, (gap - 1.15) * 0.45)) : 0;
+    let target = s.rat.pos;
+    if (gap > 0.2 && gap < 6.0) {
+      const bias = Math.min(0.24, Math.max(0.06, (gap - 1.3) * 0.08));
+      const shift = Math.min(0.85, gap * bias);
+      const cand = { x: s.rat.pos.x + (dx / gap) * shift, z: s.rat.pos.z + (dz / gap) * shift };
+      const blockers = getEvening2Level().sightBlockers;
+      if (!segmentBlocked(s.rat.pos, cand, blockers) && !blockers.some((r) => pointInRect(cand, r))) {
+        target = cand;
+      }
+    }
+    return { target, yawOffset: 0, extraDist };
+  }
+
+  return { target: s.rat.pos, yawOffset: 0, extraDist: 0 };
 }
 
 function frame(now: number) {
@@ -424,7 +453,7 @@ function frame(now: number) {
   }
 
   const camFrame = activeCamFraming();
-  followCam.update(camFrame.target, rawDt, false, activeSprinting(), camFrame.yawOffset);
+  followCam.update(camFrame.target, rawDt, false, activeSprinting(), camFrame.yawOffset, camFrame.extraDist);
   debugView.update(sim.state, followCam.last, fps, viewportW, viewportH);
 
   renderer.render(scene, followCam.camera);

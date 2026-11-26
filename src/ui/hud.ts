@@ -443,8 +443,8 @@ export class Hud {
     this.objectiveEl.hidden = !started || !state.objectiveRevealed || state.mode === 'home';
 
     if (state.mode === 'home') {
-      this.endTitleEl.textContent = 'Home Together';
-      this.endSubEl.textContent = 'You brought the other rat home across the kitchen.';
+      this.endTitleEl.textContent = 'Together in Cover';
+      this.endSubEl.textContent = 'Both rats made it across the kitchen into safety.';
     }
 
     this.tearBarWrap.hidden = true;
