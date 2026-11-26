@@ -1,5 +1,5 @@
 import type { Evening2Event } from '../sim/evening2';
-import type { SimEvent, SimState } from '../sim/sim';
+import type { SimState } from '../sim/sim';
 
 /**
  * Optional, muted-safe Web Audio cues (footsteps, chase stomp/broom, snag thud, tear rustle, alert).
@@ -48,7 +48,10 @@ export class SoundCues {
     }
   }
 
-  consume(state: SimState, events: readonly SimEvent[]) {
+  consume(
+    state: { alert: Pick<SimState['alert'], 'mode' | 'chaseWalkDistance'>; worker: Pick<SimState['worker'], 'phase' | 'walkDistance'> },
+    events: readonly { type: string; kind?: 'stomp' | 'broom' }[],
+  ) {
     // Worker heavy boot footfall during patrol walk or active chase/return
     if (state.alert.mode === 'patrol' && state.worker.phase.kind === 'walk') {
       const stepIdx = Math.floor(state.worker.walkDistance / 3.0);
@@ -91,14 +94,17 @@ export class SoundCues {
     }
   }
 
-  consumeEvening2(events: readonly Evening2Event[]) {
+  consumeEvening2(state: Parameters<SoundCues['consume']>[0], events: readonly Evening2Event[]) {
+    this.consume(state, events);
     for (const e of events) {
       if (e.type === 'discovered') this.beep(290, 380, 0.16, 0.06, 'sine');
       else if (e.type === 'pickupCloth') this.beep(240, 310, 0.08, 0.05, 'sine');
       else if (e.type === 'dropCloth') this.beep(200, 140, 0.08, 0.04, 'sine');
       else if (e.type === 'clothDeployed') this.beep(330, 440, 0.22, 0.08, 'triangle');
+      else if (e.type === 'pawTouch') this.beep(440, 520, 0.1, 0.04, 'sine');
       else if (e.type === 'companionLanded') this.beep(370, 494, 0.14, 0.06, 'sine');
-      else if (e.type === 'rescued') this.beep(392, 523, 0.3, 0.08, 'sine');
+      else if (e.type === 'reunionCheckpoint') this.beep(440, 587, 0.22, 0.07, 'sine');
+      else if (e.type === 'home') this.beep(392, 523, 0.3, 0.08, 'sine');
     }
   }
 }

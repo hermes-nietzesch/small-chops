@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { CHASE, VISION, WORKER_VISUAL, type Vec2 } from '../config';
 import { getLevel } from '../sim/level';
-import { type SimEvent, type SimState, workerVisionFor } from '../sim/sim';
+import { workerVisionFor } from '../sim/sim';
 import { broomSweepAngleAt, cachedAttackFan, cachedVisibilityFan } from '../sim/worker';
+import { type SharedAlertState } from '../sim/workerAI';
+import { type WorkerPose } from '../sim/worker';
 import type { KitchenTextures } from './textures';
 
 export const BROOM_FAN_RAYS = 48;
@@ -338,16 +340,16 @@ export class WorkerRig {
     this.broomHandle.quaternion.setFromUnitVectors(UP, this.tmpDir);
   }
 
-  consumeEvents(events: readonly SimEvent[]) {
+  consumeEvents(events: readonly { type: string; pos?: Vec2 }[]) {
     for (const e of events) {
-      if (e.type === 'attackStrike') {
+      if (e.type === 'attackStrike' && e.pos) {
         this.impactRing.position.set(e.pos.x, 0.07, e.pos.z);
         this.impactAge = 0;
       }
     }
   }
 
-  update(state: SimState, time: number, dt = 0) {
+  update(state: { worker: WorkerPose; alert: SharedAlertState; suspicion: number }, time: number, dt = 0) {
     const w = state.worker;
     const a = state.alert;
     const level = getLevel();

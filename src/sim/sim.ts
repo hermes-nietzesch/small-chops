@@ -2,14 +2,12 @@ import {
   CARRY_SPEED,
   CHASE,
   CLEARANCE,
-  CUPBOARD,
   DRAG,
   NEST_DELIVERY,
   POCKETS,
   SIM,
   SPRINT,
   START,
-  SUSPICION,
   TEAR,
   THROATS,
   VISION,
@@ -20,19 +18,21 @@ import {
   pieceLinkLength,
 } from '../config';
 import { type LocalCircle, bodyGap, resolvePenetration, sweepBody, worldCircles } from './collision';
-import { approachAngle, angleOf, circleInUnion, circleRectGap, dist, norm, pointInRect, segmentBlocked } from './geometry';
+import { approachAngle, angleOf, circleInUnion, dist, norm, pointInRect } from './geometry';
 import { getLevel } from './level';
 import {
   type AttackKind,
   type VisionParams,
   type WorkerPose,
-  clampToWorkerWalkable,
-  moveWorkerToward,
-  pointInAttackZone,
-  pointInBroomSweepSlice,
-  workerCanSee,
   workerPoseAt,
 } from './worker';
+import {
+  type SharedAlertMode,
+  type SharedAlertState,
+  pointInCoverVolume,
+  pointNearCoverVolume,
+  stepWorkerAI,
+} from './workerAI';
 
 export type Portion = 'heel' | 'piece';
 export type ThroatId = keyof typeof THROATS;
@@ -53,29 +53,8 @@ export type RatState = {
 export type FoodState = { portion: Portion; pos: Vec2; yaw: number; held: boolean };
 export type RemainderState = { pos: Vec2; yaw: number } | null;
 
-export type WorkerAlertMode = 'patrol' | 'startle' | 'chase' | 'windup' | 'strike' | 'recover' | 'search' | 'return';
-
-export type WorkerAlertState = {
-  mode: WorkerAlertMode;
-  attackKind: AttackKind;
-  nextAttackKind: AttackKind;
-  closeRangeTimer: number;
-  attackPos: Vec2;
-  attackYaw: number;
-  attackHit: boolean;
-  /** 0..1 progress across the active broom sweep during `strike` (kept in lockstep with WorkerRig). */
-  sweepProgress: number;
-  timer: number;
-  duration: number;
-  lastKnownPos: Vec2;
-  searchBaseYaw: number;
-  caughtTimer: number;
-  caughtKind: AttackKind | null;
-  alerts: number;
-  escapes: number;
-  chaseWalkDistance: number;
-  attackCounter: number;
-};
+export type WorkerAlertMode = SharedAlertMode;
+export type WorkerAlertState = SharedAlertState;
 
 export type Snapshot = {
   rat: { pos: Vec2; heading: number };
@@ -288,21 +267,13 @@ export function ratPocket(s: SimState): PocketId | null {
 /** True when the rat is sheltered inside either safe pocket, the nest alcove, or beneath the cupboard. */
 export function ratInCover(s: SimState): boolean {
   if (ratPocket(s) !== null) return true;
-  for (const id of Object.keys(POCKETS) as PocketId[]) {
-    if (POCKETS[id].rects.some((r) => pointInRect(s.rat.pos, r))) return true;
-  }
-  if (pointInRect(s.rat.pos, CUPBOARD.footprint)) return true;
-  if (pointInRect(s.rat.pos, NEST_DELIVERY)) return true;
-  return false;
+  return pointInCoverVolume(s.rat.pos);
 }
 
 /** True when the rat is in cover or skirting right next to a covered pocket threshold. */
 export function ratNearCover(s: SimState): boolean {
   if (ratInCover(s)) return true;
-  for (const id of Object.keys(POCKETS) as PocketId[]) {
-    if (POCKETS[id].rects.some((r) => circleRectGap(s.rat.pos, 0, r) <= CHASE.nearCoverDistance)) return true;
-  }
-  return circleRectGap(s.rat.pos, 0, NEST_DELIVERY) <= CHASE.nearCoverDistance;
+  return pointNearCoverVolume(s.rat.pos);
 }
 
 /** Which covered volume (if any) fully contains the mission food. */
@@ -316,7 +287,7 @@ export function foodPocket(s: SimState): PocketId | null {
 
 export const isSafe = (s: SimState) => ratPocket(s) !== null && foodPocket(s) !== null;
 
-export function workerVisionFor(s: SimState): VisionParams {
+export function workerVisionFor(s: { alert: Pick<WorkerAlertState, 'mode'> }): VisionParams {
   if (s.alert.mode === 'patrol') return VISION;
   return { range: CHASE.visionRange, halfAngle: CHASE.visionHalfAngle };
 }
@@ -405,59 +376,6 @@ function detectSnag(s: SimState): ThroatId | null {
 function sprintMultiplier(s: SimState): number {
   if (!s.food.held) return SPRINT.emptyMultiplier;
   return s.food.portion === 'piece' ? SPRINT.pieceMultiplier : SPRINT.heelMultiplier;
-}
-
-function beginChase(s: SimState, isFreshSpot: boolean) {
-  const a = s.alert;
-  a.lastKnownPos = cloneV(s.rat.pos);
-  a.caughtTimer = 0;
-  a.caughtKind = null;
-  a.closeRangeTimer = 0;
-  if (isFreshSpot) {
-    a.alerts++;
-    a.nextAttackKind = 'stomp';
-    a.mode = 'startle';
-    a.timer = CHASE.startleDuration;
-    a.duration = CHASE.startleDuration;
-    s.events.push({ type: 'spotted', pos: cloneV(s.worker.pos) });
-  } else {
-    a.mode = 'chase';
-    a.timer = 0;
-    a.duration = 0;
-  }
-}
-
-function startAttack(s: SimState, dToRat: number, kind: AttackKind) {
-  const level = getLevel();
-  const a = s.alert;
-  const toRatYaw = angleOf({ x: s.rat.pos.x - s.worker.pos.x, z: s.rat.pos.z - s.worker.pos.z });
-  a.attackCounter++;
-  a.closeRangeTimer = 0;
-  a.attackKind = kind;
-  a.nextAttackKind = kind === 'stomp' ? 'broom' : 'stomp';
-  a.attackYaw = toRatYaw;
-  a.attackHit = false;
-  a.sweepProgress = 0;
-  if (kind === 'stomp') {
-    // Lead onto the rat's floor spot (clamped within lunge reach and outside solid furniture).
-    const lunge = Math.min(dToRat, CHASE.stompMaxLunge);
-    const rawPos = {
-      x: s.worker.pos.x + Math.cos(toRatYaw) * lunge,
-      z: s.worker.pos.z + Math.sin(toRatYaw) * lunge,
-    };
-    const clamped = clampToWorkerWalkable(rawPos, level.workerBlockers);
-    a.attackPos = segmentBlocked(s.worker.pos, clamped, level.sightBlockers) ? cloneV(s.worker.pos) : clamped;
-    a.timer = CHASE.stompWindup;
-    a.duration = CHASE.stompWindup;
-  } else {
-    // Broom sweeps an arc centered at the worker's stance facing the rat.
-    a.attackPos = cloneV(s.worker.pos);
-    a.timer = CHASE.broomWindup;
-    a.duration = CHASE.broomWindup;
-  }
-  a.mode = 'windup';
-  s.worker = { ...s.worker, yaw: toRatYaw };
-  s.events.push({ type: 'attackWindup', kind, pos: cloneV(a.attackPos), yaw: a.attackYaw });
 }
 
 export class Simulation {
@@ -736,238 +654,24 @@ export class Simulation {
 
   private stepWorker(dt: number) {
     const s = this.state;
-    const level = getLevel();
-    const a = s.alert;
-
-    if (a.mode === 'patrol') {
-      s.patrolTime += dt;
-      s.worker = workerPoseAt(s.patrolTime);
-      s.ratVisible = workerCanSee(s.worker, s.rat.pos, level.sightBlockers, VISION);
-      if (s.ratVisible) s.suspicion = Math.min(1, s.suspicion + dt / SUSPICION.grace);
-      else s.suspicion = Math.max(0, s.suspicion - SUSPICION.drainRate * dt);
-      if (s.suspicion >= 1 - 1e-6) {
-        s.suspicion = 1;
-        beginChase(s, true);
-      }
-      return;
-    }
-
-    // Alert vision (wider cone while hunting/searching)
-    const alertVision: VisionParams = { range: CHASE.visionRange, halfAngle: CHASE.visionHalfAngle };
-    const clearSight = !ratInCover(s) && !segmentBlocked(s.worker.pos, s.rat.pos, level.sightBlockers);
-    const inCone = workerCanSee(s.worker, s.rat.pos, level.sightBlockers, alertVision);
-    const dToRat = dist(s.worker.pos, s.rat.pos);
-    // Close-quarters awareness while actively hunting (you can't stand right against their boots unnoticed)
-    const closeSense = !ratInCover(s) && clearSight && dToRat < 5.5;
-    s.ratVisible = !ratInCover(s) && (inCone || (a.mode === 'chase' && closeSense));
-
-    if (a.mode === 'startle') {
-      const toRat = angleOf({ x: s.rat.pos.x - s.worker.pos.x, z: s.rat.pos.z - s.worker.pos.z });
-      s.worker = { ...s.worker, yaw: approachAngle(s.worker.yaw, toRat, CHASE.turnRate * 1.5 * dt) };
-      if (s.ratVisible) a.lastKnownPos = cloneV(s.rat.pos);
-      a.timer -= dt;
-      if (a.timer <= 0) {
-        a.mode = 'chase';
-        a.timer = 0;
-        a.duration = 0;
-      }
-      return;
-    }
-
-    if (a.mode === 'chase') {
-      s.suspicion = 1;
-      if (s.ratVisible) {
-        a.lastKnownPos = cloneV(s.rat.pos);
-      }
-
-      // Choose intended attack BEFORE triggering: on open floor, close in to stomp when stomp is up next.
-      if (s.ratVisible && dToRat <= CHASE.strikeTriggerRange) {
-        const intendedKind: AttackKind = ratNearCover(s) ? 'broom' : a.nextAttackKind;
-        if (intendedKind === 'broom') {
-          startAttack(s, dToRat, 'broom');
-          return;
-        }
-        if (dToRat <= CHASE.stompPreferRange) {
-          startAttack(s, dToRat, 'stomp');
-          return;
-        }
-        a.closeRangeTimer += dt;
-        if (a.closeRangeTimer >= CHASE.stompCloseTimeout) {
-          startAttack(s, dToRat, 'broom');
-          return;
-        }
-      } else {
-        a.closeRangeTimer = 0;
-      }
-
-      const clampedTarget = clampToWorkerWalkable(a.lastKnownPos, level.workerBlockers);
-      const stepRes = moveWorkerToward(s.worker.pos, clampedTarget, CHASE.chaseSpeed, dt, level.workerBlockers);
-      a.chaseWalkDistance += stepRes.moved;
-      const desiredYaw = s.ratVisible
-        ? angleOf({ x: s.rat.pos.x - s.worker.pos.x, z: s.rat.pos.z - s.worker.pos.z })
-        : (stepRes.moveYaw ?? s.worker.yaw);
-      s.worker = {
-        ...s.worker,
-        pos: stepRes.pos,
-        yaw: approachAngle(s.worker.yaw, desiredYaw, CHASE.turnRate * dt),
-        walkDistance: a.chaseWalkDistance,
-      };
-
-      // If rat is out of sight and worker reached the last known position (or cover edge), begin searching!
-      const distToTarget = dist(s.worker.pos, clampedTarget);
-      if (!s.ratVisible && (distToTarget < 0.75 || stepRes.moved < 0.015)) {
-        a.mode = 'search';
-        a.timer = CHASE.searchDuration;
-        a.duration = CHASE.searchDuration;
-        // Face toward where the rat actually vanished (e.g. under the cupboard or into the pocket)
-        a.searchBaseYaw =
-          dist(s.worker.pos, a.lastKnownPos) > 0.2
-            ? angleOf({ x: a.lastKnownPos.x - s.worker.pos.x, z: a.lastKnownPos.z - s.worker.pos.z })
-            : s.worker.yaw;
-      }
-      return;
-    }
-
-    if (a.mode === 'windup') {
-      s.suspicion = 1;
-      a.timer -= dt;
-      if (a.timer <= 0) {
-        a.mode = 'strike';
-        const strikeDur = a.attackKind === 'stomp' ? CHASE.stompStrike : CHASE.broomStrike;
-        a.timer = strikeDur;
-        a.duration = strikeDur;
-        a.sweepProgress = 0;
-        a.attackHit = false;
-        if (a.attackKind === 'stomp') {
-          // Stomp impacts instantaneously as the boot slams down (blocked by solid furniture/cupboard faces).
-          const hit = !ratInCover(s) && pointInAttackZone('stomp', a.attackPos, a.attackYaw, s.rat.pos, level.sightBlockers);
-          a.attackHit = hit;
-          s.events.push({ type: 'attackStrike', kind: 'stomp', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit });
-          if (hit) {
-            s.detections++;
-            a.caughtTimer = CHASE.caughtFreezeDuration;
-            a.caughtKind = 'stomp';
-            s.events.push({ type: 'caught', kind: 'stomp', pos: cloneV(s.rat.pos) });
-          }
-        }
-        // Broom sweep checks each part of the arc progressively during `strike` as the broom head moves across it.
-      }
-      return;
-    }
-
-    if (a.mode === 'strike') {
-      s.suspicion = 1;
-      if (a.attackKind === 'broom' && !a.attackHit) {
-        const prevU = a.sweepProgress;
-        a.timer -= dt;
-        const nextU = Math.min(1, 1 - Math.max(0, a.timer) / Math.max(1e-6, a.duration));
-        a.sweepProgress = nextU;
-        const hit =
-          !ratInCover(s) &&
-          pointInBroomSweepSlice(a.attackPos, a.attackYaw, prevU, nextU, s.rat.pos, level.sightBlockers);
-        if (hit) {
-          a.attackHit = true;
-          s.detections++;
-          a.caughtTimer = CHASE.caughtFreezeDuration;
-          a.caughtKind = 'broom';
-          s.events.push({ type: 'attackStrike', kind: 'broom', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit: true });
-          s.events.push({ type: 'caught', kind: 'broom', pos: cloneV(s.rat.pos) });
-          return;
-        }
-        if (a.timer <= 0) {
-          s.events.push({ type: 'attackStrike', kind: 'broom', pos: cloneV(a.attackPos), yaw: a.attackYaw, hit: false });
-          a.mode = 'recover';
-          a.timer = CHASE.broomRecover;
-          a.duration = CHASE.broomRecover;
-        }
-        return;
-      }
-
-      a.timer -= dt;
-      if (a.timer <= 0) {
-        a.mode = 'recover';
-        const recDur = a.attackKind === 'stomp' ? CHASE.stompRecover : CHASE.broomRecover;
-        a.timer = recDur;
-        a.duration = recDur;
-      }
-      return;
-    }
-
-    if (a.mode === 'recover') {
-      s.suspicion = 1;
-      if (s.ratVisible) a.lastKnownPos = cloneV(s.rat.pos);
-      a.timer -= dt;
-      if (a.timer <= 0) {
-        if (s.ratVisible) {
-          a.mode = 'chase';
-          a.timer = 0;
-          a.duration = 0;
-        } else {
-          a.mode = 'search';
-          a.timer = CHASE.searchDuration;
-          a.duration = CHASE.searchDuration;
-          a.searchBaseYaw = s.worker.yaw;
-        }
-      }
-      return;
-    }
-
-    if (a.mode === 'search') {
-      if (s.ratVisible) {
-        // Re-spotted while searching -> resume chase immediately!
-        s.suspicion = 1;
-        beginChase(s, false);
-        return;
-      }
-      a.timer -= dt;
-      const frac = Math.max(0, a.timer / Math.max(0.01, a.duration));
-      s.suspicion = Math.max(0.15, frac * 0.85);
-      // Sweep lantern left and right looking for the rat
-      const elapsed = a.duration - Math.max(0, a.timer);
-      const sweepYaw = a.searchBaseYaw + Math.sin(elapsed * 2.3) * CHASE.searchSweepAngle;
-      s.worker = { ...s.worker, yaw: approachAngle(s.worker.yaw, sweepYaw, CHASE.turnRate * 0.65 * dt) };
-
-      if (a.timer <= 0) {
-        a.escapes++;
-        a.mode = 'return';
-        a.timer = 0;
-        a.duration = 0;
-        s.suspicion = 0;
-        s.events.push({ type: 'escaped' });
-      }
-      return;
-    }
-
-    if (a.mode === 'return') {
-      // Can still spot the rat if they recklessly jump into the lantern while worker returns
-      const returnSeen = !ratInCover(s) && workerCanSee(s.worker, s.rat.pos, level.sightBlockers, VISION);
-      s.ratVisible = returnSeen;
-      if (returnSeen) {
-        s.suspicion = Math.min(1, s.suspicion + dt / (SUSPICION.grace * 0.75));
-        if (s.suspicion >= 1 - 1e-6) {
-          s.suspicion = 1;
-          beginChase(s, true);
-          return;
-        }
-      } else {
-        s.suspicion = Math.max(0, s.suspicion - SUSPICION.drainRate * dt);
-      }
-
-      const stepRes = moveWorkerToward(s.worker.pos, WORKTOP_SPOT, CHASE.returnSpeed, dt, level.workerBlockers);
-      a.chaseWalkDistance += stepRes.moved;
-      const desiredYaw = stepRes.moveYaw ?? workerPoseAt(0).yaw;
-      s.worker = {
-        ...s.worker,
-        pos: stepRes.pos,
-        yaw: approachAngle(s.worker.yaw, desiredYaw, CHASE.turnRate * 0.7 * dt),
-        walkDistance: a.chaseWalkDistance,
-      };
-      if (dist(s.worker.pos, WORKTOP_SPOT) < 0.6) {
-        a.mode = 'patrol';
-        s.patrolTime = 0;
-        s.worker = workerPoseAt(0);
-        s.suspicion = 0;
-      }
-    }
+    const host = {
+      patrolTime: s.patrolTime,
+      worker: s.worker,
+      alert: s.alert,
+      suspicion: s.suspicion,
+      ratVisible: s.ratVisible,
+      detections: s.detections,
+      targets: [s.rat.pos],
+      isInCover: (pos: Vec2) => (pos === s.rat.pos ? ratInCover(s) : pointInCoverVolume(pos)),
+      isNearCover: (pos: Vec2) => (pos === s.rat.pos ? ratNearCover(s) : pointNearCoverVolume(pos)),
+      level: getLevel(),
+      emit: (e: SimEvent) => s.events.push(e),
+    };
+    stepWorkerAI(host, dt);
+    s.patrolTime = host.patrolTime;
+    s.worker = host.worker;
+    s.suspicion = host.suspicion;
+    s.ratVisible = host.ratVisible;
+    s.detections = host.detections;
   }
 }

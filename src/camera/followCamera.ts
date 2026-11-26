@@ -77,6 +77,7 @@ export class FollowCamera {
   private smoothY: number = CAMERA.targetHeight + CAMERA.distance * Math.sin(CAMERA.pitchDefault);
   private smoothDist: number = CAMERA.distance;
   private smoothFov: number = CAMERA.fovY;
+  private smoothYawOffset = 0;
   private shakeIntensity = 0;
   private shakeTimer = 0;
   private shakeDuration = 0;
@@ -113,6 +114,7 @@ export class FollowCamera {
     this.yaw = CAMERA.initialYaw;
     this.pitch = CAMERA.pitchDefault;
     this.fixedShot = null;
+    this.smoothYawOffset = 0;
     this.smoothDist = CAMERA.distance;
     this.smoothY = CAMERA.targetHeight + CAMERA.distance * Math.sin(CAMERA.pitchDefault);
     this.smoothFov = CAMERA.fovY;
@@ -122,7 +124,7 @@ export class FollowCamera {
     this.camera.updateProjectionMatrix();
   }
 
-  update(target: Vec2, dt: number, snap = false, sprinting = false) {
+  update(target: Vec2, dt: number, snap = false, sprinting = false, renderYawOffset = 0) {
     // Subtle FOV widening during frantic rat sprint
     const targetFov = sprinting && !this.fixedShot ? CAMERA.fovY + 4.5 : CAMERA.fovY;
     const nextFov = snap ? targetFov : this.smoothFov + (targetFov - this.smoothFov) * (1 - Math.exp(-8 * dt));
@@ -140,11 +142,15 @@ export class FollowCamera {
       this.camera.lookAt(this.fixedShot.look);
       return;
     }
-    const full = solveCamera(target, this.yaw, this.pitch);
+    if (snap) this.smoothYawOffset = renderYawOffset;
+    else this.smoothYawOffset += (renderYawOffset - this.smoothYawOffset) * (1 - Math.exp(-5.5 * dt));
+    const camYaw = this.yaw + this.smoothYawOffset;
+
+    const full = solveCamera(target, camYaw, this.pitch);
     // Pull-in is immediate (never inside walls); easing back out is smoothed.
     if (snap || full.distance < this.smoothDist) this.smoothDist = full.distance;
     else this.smoothDist += (full.distance - this.smoothDist) * (1 - Math.exp(-CAMERA.positionLerp * 0.4 * dt));
-    const s = solveCamera(target, this.yaw, this.pitch, this.smoothDist / Math.cos(this.pitch));
+    const s = solveCamera(target, camYaw, this.pitch, this.smoothDist / Math.cos(this.pitch));
     const yTarget = s.pos.y;
     this.smoothY = snap ? yTarget : this.smoothY + (yTarget - this.smoothY) * (1 - Math.exp(-CAMERA.heightLerp * dt));
     const y = Math.min(this.smoothY, s.maxY, full.maxY);

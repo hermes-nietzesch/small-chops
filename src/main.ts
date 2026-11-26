@@ -3,7 +3,7 @@ import './style.css';
 import { CAMERA, ROOM, SIM } from './config';
 import { FollowCamera } from './camera/followCamera';
 import { DebugView } from './debug/debugView';
-import { Evening2Simulation } from './sim/evening2';
+import { Evening2Simulation, canBiteCloth, EVENING2 } from './sim/evening2';
 import { Simulation } from './sim/sim';
 import { SoundCues } from './ui/audio';
 import { type EveningId, Hud } from './ui/hud';
@@ -49,7 +49,6 @@ const sim = new Simulation();
 sim.setPaused(true);
 const e2Sim = new Evening2Simulation();
 e2Sim.setPaused(true);
-const calmWorkerIdleState = new Simulation().state;
 
 const keys = new KeyState();
 const sound = new SoundCues();
@@ -306,16 +305,52 @@ function handleEvening1DeliveryShot() {
   releaseLock();
 }
 
-function handleEvening2RescueShot() {
+function handleEvening2HomeShot() {
+  const cx = (ROOM.nestOpening.minX + ROOM.nestOpening.maxX) / 2;
   const r = e2Sim.state.rat.pos;
   const c = e2Sim.state.companion.pos;
   followCam.setFixedShot(
-    new THREE.Vector3(Math.min(15.6, Math.max(12.2, r.x + 2.4)), 2.4, Math.min(9.9, Math.max(6.8, r.z + 3.0))),
-    new THREE.Vector3((r.x + c.x) / 2, 0.35, (r.z + c.z) / 2),
+    new THREE.Vector3(cx + 0.8, 2.3, 3.8),
+    new THREE.Vector3((r.x + c.x) / 2, 0.35, Math.min(0.4, (r.z + c.z) / 2)),
   );
   keys.clear();
   dragging = false;
   releaseLock();
+}
+
+function handleWorkerFeedback(events: readonly { type: string; pos?: { x: number; z: number }; kind?: 'stomp' | 'broom' }[], ratPos: { x: number; z: number }) {
+  for (const e of events) {
+    if (e.type === 'attackStrike' && e.pos) {
+      const d = Math.hypot(ratPos.x - e.pos.x, ratPos.z - e.pos.z);
+      const near = Math.max(0.08, 1 - d / 16);
+      followCam.addShake((e.kind === 'stomp' ? 0.34 : 0.2) * near, 0.24);
+    } else if (e.type === 'caught') {
+      followCam.addShake(0.45, 0.42);
+    } else if (e.type === 'spotted') {
+      followCam.addShake(0.12, 0.16);
+    }
+  }
+}
+
+function activeCamFraming(): { target: { x: number; z: number }; yawOffset: number } {
+  if (activeEvening !== 2) return { target: sim.state.rat.pos, yawOffset: 0 };
+  const s = e2Sim.state;
+  const climbingOrPaws = s.companion.phase === 'placing_paws' || s.companion.phase === 'climbing_down';
+  const inEastLedgeView =
+    s.rat.pos.x > -2.6 &&
+    s.rat.pos.x < (climbingOrPaws ? 9.2 : 7.2) &&
+    s.rat.pos.z > 2.2 &&
+    s.rat.pos.z < 5.8 &&
+    (s.cloth.held || climbingOrPaws || canBiteCloth(s));
+  if (!inEastLedgeView) return { target: s.rat.pos, yawOffset: 0 };
+  const focusX = s.cloth.held
+    ? s.rat.pos.x * 0.58 + s.cloth.tip.x * 0.42
+    : climbingOrPaws
+      ? s.rat.pos.x * 0.28 + s.companion.pos.x * 0.72
+      : s.rat.pos.x * 0.65 + EVENING2.clothAnchor.x * 0.35;
+  // Angle slightly sideways (~0.34 rad) toward the open +z tunnel space so muzzle, unrolling cloth,
+  // bare ledge drop, and companion paws read cleanly without mutating WASD camera-relative axes.
+  return { target: { x: focusX, z: s.rat.pos.z }, yawOffset: 0.34 };
 }
 
 function frame(now: number) {
@@ -338,17 +373,7 @@ function frame(now: number) {
         workerRig.consumeEvents(events);
         hud.consumeEvents(events);
         sound.consume(sim.state, events);
-        for (const e of events) {
-          if (e.type === 'attackStrike') {
-            const d = Math.hypot(sim.state.rat.pos.x - e.pos.x, sim.state.rat.pos.z - e.pos.z);
-            const near = Math.max(0.08, 1 - d / 16);
-            followCam.addShake((e.kind === 'stomp' ? 0.34 : 0.2) * near, 0.24);
-          } else if (e.type === 'caught') {
-            followCam.addShake(0.45, 0.42);
-          } else if (e.type === 'spotted') {
-            followCam.addShake(0.12, 0.16);
-          }
-        }
+        handleWorkerFeedback(events, sim.state.rat.pos);
         accumulator -= SIM.dt;
         steps++;
         if (events.some((e) => e.type === 'delivered')) {
@@ -357,11 +382,13 @@ function frame(now: number) {
         }
       } else {
         const events = e2Sim.step(keys.simInput(followCam.yaw));
+        workerRig.consumeEvents(events);
         hud.consumeEvening2Events(events);
-        sound.consumeEvening2(events);
+        sound.consumeEvening2(e2Sim.state, events);
+        handleWorkerFeedback(events, e2Sim.state.rat.pos);
         accumulator -= SIM.dt;
         steps++;
-        if (events.some((e) => e.type === 'rescued')) {
+        if (events.some((e) => e.type === 'home')) {
           accumulator = 0;
           break;
         }
@@ -375,7 +402,7 @@ function frame(now: number) {
   if (endedNow && !wasEnded) {
     wasEnded = true;
     if (activeEvening === 1) handleEvening1DeliveryShot();
-    else handleEvening2RescueShot();
+    else handleEvening2HomeShot();
   } else if (!endedNow) {
     wasEnded = false;
   }
@@ -392,11 +419,12 @@ function frame(now: number) {
   } else {
     ratRig.updateForEvening2(e2Sim.state, visualTime, animDt);
     evening2World.update(e2Sim.state, visualTime);
-    workerRig.update(calmWorkerIdleState, visualTime, animDt);
-    hud.updateEvening2(e2Sim.state, started, rawDt);
+    workerRig.update(e2Sim.state, visualTime, animDt);
+    hud.updateEvening2(e2Sim.state, started, followCam.yaw, rawDt);
   }
 
-  followCam.update(activeRatPos(), rawDt, false, activeSprinting());
+  const camFrame = activeCamFraming();
+  followCam.update(camFrame.target, rawDt, false, activeSprinting(), camFrame.yawOffset);
   debugView.update(sim.state, followCam.last, fps, viewportW, viewportH);
 
   renderer.render(scene, followCam.camera);

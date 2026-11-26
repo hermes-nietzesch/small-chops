@@ -302,8 +302,67 @@ export class Hud {
   consumeEvening2Events(events: readonly Evening2Event[]) {
     for (const e of events) {
       if (e.type === 'clothDeployed') {
-        this.showToast('Cloth draped — companion climbing down!', 2.4, true);
+        this.showToast('Cloth draped — companion placing paws & climbing down!', 2.4, true);
+      } else if (e.type === 'reunionCheckpoint') {
+        this.showToast('Reunited in cover — watch the worker, then lead home!', 2.8, true);
+      } else if (e.type === 'caught') {
+        this.showToast(e.kind === 'stomp' ? 'Stomped — back to Bread Pocket' : 'Swatted — back to Bread Pocket', 2.4, false);
+      } else if (e.type === 'escaped') {
+        this.showToast('Escaped — worker returning', 1.8, true);
       }
+    }
+  }
+
+  private updateWorkerAlert(
+    a: SimState['alert'],
+    suspicion: number,
+    workerPos: { x: number; z: number },
+    ratPos: { x: number; z: number },
+    active: boolean,
+    cameraYaw: number,
+    chaseHint: string,
+  ) {
+    const chasing = a.mode === 'startle' || a.mode === 'chase' || a.mode === 'windup' || a.mode === 'strike' || a.mode === 'recover';
+    const searching = a.mode === 'search';
+    const showAlert = active && (chasing || searching);
+
+    if (showAlert) {
+      this.vignetteEl.hidden = false;
+      this.vignetteEl.classList.toggle('is-chase', chasing);
+      this.vignetteEl.classList.toggle('is-search', searching);
+
+      this.alertBanner.hidden = false;
+      this.alertBanner.classList.toggle('is-chase', chasing);
+      this.alertBanner.classList.toggle('is-search', searching);
+
+      if (a.mode === 'windup' || a.mode === 'strike') {
+        this.alertTextEl.textContent = a.attackKind === 'stomp' ? 'Incoming stomp — dodge!' : 'Incoming broom — dodge!';
+        this.searchBarWrap.hidden = true;
+      } else if (chasing) {
+        this.alertTextEl.textContent = chaseHint;
+        this.searchBarWrap.hidden = true;
+      } else {
+        this.alertTextEl.textContent = 'Worker searching — stay hidden';
+        this.searchBarWrap.hidden = false;
+        const pct = Math.max(0, Math.min(100, (a.timer / Math.max(0.01, a.duration)) * 100));
+        this.searchBarFill.style.width = `${pct.toFixed(1)}%`;
+      }
+    } else {
+      this.vignetteEl.hidden = true;
+      this.alertBanner.hidden = true;
+    }
+
+    if (active && (suspicion > 0.01 || chasing || searching)) {
+      this.suspicionWrap.hidden = false;
+      this.suspicionArc.classList.toggle('is-chase', chasing);
+      const toWorker = Math.atan2(workerPos.z - ratPos.z, workerPos.x - ratPos.x);
+      const relDeg = (wrapAngle(toWorker - cameraYaw) * 180) / Math.PI;
+      this.suspicionArc.style.transform = `translate(-50%, -50%) rotate(${relDeg.toFixed(1)}deg)`;
+      const fillPct = Math.min(100, (chasing ? 1 : suspicion) * 100);
+      this.suspicionFill.style.height = `${fillPct.toFixed(1)}%`;
+      this.suspicionArc.style.setProperty('--sus', (chasing ? 1 : suspicion).toFixed(3));
+    } else {
+      this.suspicionWrap.hidden = true;
     }
   }
 
@@ -324,40 +383,19 @@ export class Hud {
           : 'The waiting rat breaks up the piece and shares it.';
     }
 
-    // Chase / search banner & vignette
-    const a = state.alert;
-    const chasing = a.mode === 'startle' || a.mode === 'chase' || a.mode === 'windup' || a.mode === 'strike' || a.mode === 'recover';
-    const searching = a.mode === 'search';
-    const showAlert = started && state.mode === 'playing' && !state.paused && (chasing || searching);
-
-    if (showAlert) {
-      this.vignetteEl.hidden = false;
-      this.vignetteEl.classList.toggle('is-chase', chasing);
-      this.vignetteEl.classList.toggle('is-search', searching);
-
-      this.alertBanner.hidden = false;
-      this.alertBanner.classList.toggle('is-chase', chasing);
-      this.alertBanner.classList.toggle('is-search', searching);
-
-      if (a.mode === 'windup' || a.mode === 'strike') {
-        this.alertTextEl.textContent = a.attackKind === 'stomp' ? 'Incoming stomp — dodge!' : 'Incoming broom — dodge!';
-        this.searchBarWrap.hidden = true;
-      } else if (chasing) {
-        this.alertTextEl.textContent =
-          state.food.held && state.food.portion === 'heel'
-            ? 'Spotted — drop [E] & sprint [Shift] to cover!'
-            : 'Spotted — scuttle to cover! [Shift] Sprint';
-        this.searchBarWrap.hidden = true;
-      } else {
-        this.alertTextEl.textContent = 'Worker searching — stay hidden';
-        this.searchBarWrap.hidden = false;
-        const pct = Math.max(0, Math.min(100, (a.timer / Math.max(0.01, a.duration)) * 100));
-        this.searchBarFill.style.width = `${pct.toFixed(1)}%`;
-      }
-    } else {
-      this.vignetteEl.hidden = true;
-      this.alertBanner.hidden = true;
-    }
+    const chaseHint =
+      state.food.held && state.food.portion === 'heel'
+        ? 'Spotted — drop [E] & sprint [Shift] to cover!'
+        : 'Spotted — scuttle to cover! [Shift] Sprint';
+    this.updateWorkerAlert(
+      state.alert,
+      state.suspicion,
+      state.worker.pos,
+      state.rat.pos,
+      started && state.mode === 'playing' && !state.paused,
+      cameraYaw,
+      chaseHint,
+    );
 
     // Contextual prompts strictly from sim prompts(state)
     const activePrompts = started ? prompts(state) : [];
@@ -390,43 +428,35 @@ export class Hud {
       this.staminaWrap.hidden = true;
     }
 
-    // Directional suspicion indicator
-    if (started && state.mode === 'playing' && (state.suspicion > 0.01 || chasing || searching)) {
-      this.suspicionWrap.hidden = false;
-      this.suspicionArc.classList.toggle('is-chase', chasing);
-      const toWorker = Math.atan2(state.worker.pos.z - state.rat.pos.z, state.worker.pos.x - state.rat.pos.x);
-      const relDeg = (wrapAngle(toWorker - cameraYaw) * 180) / Math.PI;
-      this.suspicionArc.style.transform = `translate(-50%, -50%) rotate(${relDeg.toFixed(1)}deg)`;
-      const fillPct = Math.min(100, (chasing ? 1 : state.suspicion) * 100);
-      this.suspicionFill.style.height = `${fillPct.toFixed(1)}%`;
-      this.suspicionArc.style.setProperty('--sus', (chasing ? 1 : state.suspicion).toFixed(3));
-    } else {
-      this.suspicionWrap.hidden = true;
-    }
-
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.toastEl.hidden = true;
     }
   }
 
-  updateEvening2(state: Evening2State, started: boolean, dt: number) {
+  updateEvening2(state: Evening2State, started: boolean, cameraYaw: number, dt: number) {
     this.startOverlay.hidden = started;
     this.pauseOverlay.hidden = !started || !state.paused || state.mode !== 'playing';
-    this.endOverlay.hidden = state.mode !== 'rescued';
+    this.endOverlay.hidden = state.mode !== 'home';
 
     this.objectiveEl.textContent = 'Bring the other rat home.';
-    this.objectiveEl.hidden = !started || !state.objectiveRevealed || state.mode === 'rescued';
+    this.objectiveEl.hidden = !started || !state.objectiveRevealed || state.mode === 'home';
 
-    if (state.mode === 'rescued') {
-      this.endTitleEl.textContent = 'Together in Cover';
-      this.endSubEl.textContent = 'Both rats reached the safe pocket.';
+    if (state.mode === 'home') {
+      this.endTitleEl.textContent = 'Home Together';
+      this.endSubEl.textContent = 'You brought the other rat home across the kitchen.';
     }
 
-    this.vignetteEl.hidden = true;
-    this.alertBanner.hidden = true;
     this.tearBarWrap.hidden = true;
-    this.suspicionWrap.hidden = true;
+    this.updateWorkerAlert(
+      state.alert,
+      state.suspicion,
+      state.worker.pos,
+      state.rat.pos,
+      started && state.mode === 'playing' && !state.paused,
+      cameraYaw,
+      'Spotted — scuttle to cover together! [Shift] Sprint',
+    );
 
     const activePrompts = started ? evening2Prompts(state) : [];
     if (activePrompts.length === 0) {

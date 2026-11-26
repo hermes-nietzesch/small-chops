@@ -1,7 +1,9 @@
 import {
   CARRY_SPEED,
   CLEARANCE,
+  NEST_DELIVERY,
   POCKETS,
+  ROOM,
   SIM,
   SPRINT,
   START,
@@ -15,14 +17,27 @@ import { resolvePenetration, sweepBody } from './collision';
 import { approachAngle, angleOf, circleInUnion, dist, pointInRect } from './geometry';
 import { type Level, buildVariantLevel } from './level';
 import { type RatState, type SimInput, RAT_SHAPE } from './sim';
+import { type WorkerPose, workerPoseAt } from './worker';
+import {
+  type SharedAlertState,
+  type WorkerAIEvent,
+  createInitialAlertState,
+  pointInCoverVolume,
+  pointNearCoverVolume,
+  stepWorkerAI,
+} from './workerAI';
 
 /**
- * Evening 2: "The Wrong Side of the Wall" — Pass 1 Rescue Prototype.
+ * Evening 2: "The Wrong Side of the Wall"
  *
- * Scope: blocked Nest-side cupboard shortcut (with rat-height viewing slit),
- * stranded companion on a raised under-cupboard shelf with sheer drops at both ends,
- * loose cloth strip bitten & dragged backward into a draped ramp, predetermined climb-down,
- * and completion once both rats reach the same safe pocket (Bread Pocket).
+ * Beat 1 — Find the companion: blocked Nest shortcut with eye-level viewing slit reveals
+ *   the stranded companion on a raised under-cupboard shelf.
+ * Beat 2 — Make a crossing: detour to the east tunnel, bite the narrow loose end of a
+ *   bunched cloth on the wooden lip, back away to unroll it into a broad ramp, and watch
+ *   the companion place its front paws on it and climb down.
+ * Beat 3 — Reunion & escorted crossing home: meet in Bread Pocket (reunion checkpoint),
+ *   wait in cover while the kitchen worker patrols, lead the companion across the exposed
+ *   floor (restarting together at Bread Pocket if either rat is caught), and reach home.
  */
 export const EVENING2 = {
   /** Board pushed across yesterday's Nest-side cupboard opening (blocks movement; leaves eye-level viewing slit). */
@@ -40,23 +55,41 @@ export const EVENING2 = {
     maxZ: 5.8,
   } as Rect,
   ledgeHeight: 0.62,
-  /** Fixed top anchor of the loose cloth strip on the east lip of the ledge. */
+  /** Fixed top anchor of the bunched cloth roll on the east lip of the ledge. */
   clothAnchor: { x: -2.05, y: 0.63, z: 4.0 },
-  /** Initial bunched loose end of the cloth right at the foot of the east drop. */
-  clothStartTip: { x: -1.05, z: 4.0 } as Vec2,
-  /** Pull threshold: once the loose cloth end reaches this X, it drapes into a gentle climbable ramp. */
+  /** Initial bunched narrow loose end hanging just off the east drop beside the bare ledge edge. */
+  clothStartTip: { x: -1.25, z: 4.0 } as Vec2,
+  /** Pull threshold: once the loose cloth end reaches this X, it unrolls into a broad climbable ramp. */
   clothDeployX: 0.85,
   clothMaxX: 1.55,
-  clothMinX: -1.2,
+  clothMinX: -1.35,
   clothMinZ: 3.1,
   clothMaxZ: 4.9,
-  clothReach: 1.35,
+  clothReach: 1.45,
   /** Distance from the blocked Nest throat at which the player spots the companion through the slit. */
   discoveryRadius: 3.85,
+  /** Pause while the companion places its front paws onto the freshly draped cloth before descending. */
+  pawTouchDuration: 0.68,
   /** Companion climb duration down the draped cloth (seconds). */
-  climbDuration: 1.65,
-  /** Companion movement speed on ledge / floor. */
-  companionSpeed: 3.8,
+  climbDuration: 1.55,
+  /** Companion movement speed on ledge / tunnel. */
+  companionSpeed: 3.85,
+  /** Companion speed during exposed crossing so it keeps pace when the player sprints. */
+  companionEscortSpeed: 6.4,
+  /** Player home arrival rect (stepping into the nest doorway). */
+  playerHomeRect: {
+    minX: ROOM.nestOpening.minX,
+    maxX: ROOM.nestOpening.maxX,
+    minZ: ROOM.nestOpening.minZ,
+    maxZ: 0.45,
+  } as Rect,
+  /** Nest-pocket home arrival zone (generous cover strip beside the nest opening). */
+  companionHomeRect: {
+    minX: NEST_DELIVERY.minX - 0.6,
+    maxX: NEST_DELIVERY.maxX + 0.8,
+    minZ: NEST_DELIVERY.minZ,
+    maxZ: NEST_DELIVERY.maxZ + 1.4,
+  } as Rect,
 } as const;
 
 export type CompanionPhase =
@@ -65,8 +98,10 @@ export type CompanionPhase =
   | 'at_west_drop'
   | 'moving_to_east_drop'
   | 'at_east_drop'
+  | 'placing_paws'
   | 'climbing_down'
-  | 'following';
+  | 'rejoining'
+  | 'escorting';
 
 export type CompanionState = {
   pos: Vec2;
@@ -74,6 +109,7 @@ export type CompanionState = {
   heading: number;
   pitch: number;
   phase: CompanionPhase;
+  phaseTimer: number;
   climbProgress: number;
   distance: number;
   speed: number;
@@ -86,26 +122,43 @@ export type ClothState = {
   deployed: boolean;
 };
 
+export type Evening2Snapshot = {
+  rat: { pos: Vec2; heading: number };
+  companion: { pos: Vec2; heading: number };
+};
+
 export type Evening2Event =
+  | WorkerAIEvent
   | { type: 'discovered' }
   | { type: 'pickupCloth' }
   | { type: 'dropCloth' }
   | { type: 'clothDeployed' }
+  | { type: 'pawTouch' }
   | { type: 'companionLanded' }
-  | { type: 'rescued' };
+  | { type: 'reunionCheckpoint' }
+  | { type: 'detected' }
+  | { type: 'home' };
 
 export type Evening2PromptId = 'biteCloth' | 'releaseCloth';
 
 export type Evening2State = {
   frame: number;
   time: number;
-  mode: 'playing' | 'rescued';
+  mode: 'playing' | 'home';
   paused: boolean;
   objectiveRevealed: boolean;
   rat: RatState;
   cloth: ClothState;
   companion: CompanionState;
   taut: boolean;
+  patrolTime: number;
+  worker: WorkerPose;
+  alert: SharedAlertState;
+  suspicion: number;
+  ratVisible: boolean;
+  detections: number;
+  reunionCommitted: boolean;
+  reunionSnapshot: Evening2Snapshot | null;
   events: Evening2Event[];
 };
 
@@ -146,23 +199,32 @@ export function initialEvening2State(): Evening2State {
       heading: Math.PI, // facing west toward the slit
       pitch: 0,
       phase: 'waiting',
+      phaseTimer: 0,
       climbProgress: 0,
       distance: 0,
       speed: 0,
       moving: false,
     },
     taut: false,
+    patrolTime: 0,
+    worker: workerPoseAt(0),
+    alert: createInitialAlertState(),
+    suspicion: 0,
+    ratVisible: false,
+    detections: 0,
+    reunionCommitted: false,
+    reunionSnapshot: null,
     events: [],
   };
 }
 
 export function canBiteCloth(s: Evening2State): boolean {
-  if (s.mode !== 'playing' || s.paused || s.cloth.held || s.cloth.deployed) return false;
+  if (s.mode !== 'playing' || s.paused || s.alert.caughtTimer > 0 || s.cloth.held || s.cloth.deployed) return false;
   return dist(s.rat.pos, s.cloth.tip) <= CLEARANCE.ratRadius + EVENING2.clothReach;
 }
 
 export function evening2Prompts(s: Evening2State): Evening2PromptId[] {
-  if (s.mode !== 'playing' || s.paused) return [];
+  if (s.mode !== 'playing' || s.paused || s.alert.caughtTimer > 0) return [];
   if (s.cloth.held) return ['releaseCloth'];
   if (canBiteCloth(s)) return ['biteCloth'];
   return [];
@@ -172,6 +234,16 @@ function inBreadPocket(pos: Vec2): boolean {
   return circleInUnion(pos, CLEARANCE.ratRadius * 0.6, POCKETS.bread.rects);
 }
 
+function inNestPocket(pos: Vec2): boolean {
+  return circleInUnion(pos, CLEARANCE.ratRadius * 0.6, POCKETS.nest.rects) || pointInRect(pos, NEST_DELIVERY);
+}
+
+/** Normalized unroll fraction [0..1] from bunched shelf cloth to deployed ramp. */
+export function clothUnrollFraction(tipX: number, deployed: boolean): number {
+  if (deployed) return 1;
+  return Math.max(0, Math.min(1, (tipX - EVENING2.clothStartTip.x) / (EVENING2.clothDeployX - EVENING2.clothStartTip.x)));
+}
+
 /** Evaluate height along the draped cloth spine for any X between anchor (-2.05) and tip.x. */
 export function clothSurfaceYAt(x: number, tipX: number): number {
   const ax = EVENING2.clothAnchor.x;
@@ -179,9 +251,16 @@ export function clothSurfaceYAt(x: number, tipX: number): number {
   if (x <= ax) return ay;
   const span = Math.max(0.25, tipX - ax);
   const t = Math.max(0, Math.min(1, (x - ax) / span));
-  // Smooth S-curve easing off the lip down onto the floorboards
   const smooth = t * t * (3 - 2 * t);
   return ay * (1 - smooth) + 0.02 * smooth;
+}
+
+function clampToSafeBreadSpot(pos: Vec2): Vec2 {
+  const r = POCKETS.bread.rects[0];
+  return {
+    x: Math.max(r.minX + 0.7, Math.min(r.maxX - 0.7, pos.x)),
+    z: Math.max(r.minZ + 0.7, Math.min(r.maxZ - 0.9, pos.z)),
+  };
 }
 
 export class Evening2Simulation {
@@ -215,6 +294,20 @@ export class Evening2Simulation {
     const dt = SIM.dt;
     s.frame++;
     s.time += dt;
+
+    // 0. If either rat was just caught by a stomp/broom strike, play out the brief impact beat then restore checkpoint.
+    if (s.alert.caughtTimer > 0) {
+      s.rat.moving = false;
+      s.rat.sprinting = false;
+      s.rat.speed = 0;
+      s.companion.moving = false;
+      s.companion.speed = 0;
+      s.alert.caughtTimer -= dt;
+      if (s.alert.caughtTimer <= 0) {
+        this.restoreCheckpointAfterCaught();
+      }
+      return s.events;
+    }
 
     // 1. Interact [E]: bite or release the loose cloth strip (reusing Evening 1 bite interaction).
     if (input.interact) {
@@ -271,7 +364,8 @@ export class Evening2Simulation {
     } else if (s.rat.staminaDelay > 0) {
       s.rat.staminaDelay = Math.max(0, s.rat.staminaDelay - dt);
     } else if (s.rat.stamina < SPRINT.maxStamina) {
-      s.rat.stamina = Math.min(SPRINT.maxStamina, s.rat.stamina + SPRINT.coverRegenRate * dt);
+      const rate = pointInCoverVolume(s.rat.pos) ? SPRINT.coverRegenRate : SPRINT.regenRate;
+      s.rat.stamina = Math.min(SPRINT.maxStamina, s.rat.stamina + rate * dt);
     }
 
     const holdingCloth = s.cloth.held && !s.cloth.deployed;
@@ -299,16 +393,13 @@ export class Evening2Simulation {
       const cap = 1.06;
       const d = dist(s.rat.pos, s.cloth.tip);
       if (d > link && moving) {
-        // Pull cloth tip smoothly toward rat's teeth, clamped to the tunnel floor span
         const pullTargetX = Math.max(EVENING2.clothMinX, Math.min(EVENING2.clothMaxX, s.rat.pos.x - link));
         const pullTargetZ = Math.max(EVENING2.clothMinZ, Math.min(EVENING2.clothMaxZ, s.rat.pos.z));
-        // Only lengthen outward or straighten laterally (never bunch back under the rat)
         const nextX = Math.max(s.cloth.tip.x, pullTargetX);
         const nextZ = s.cloth.tip.z + (pullTargetZ - s.cloth.tip.z) * Math.min(1, dt * 8);
         s.cloth.tip = { x: nextX, z: nextZ };
       }
 
-      // Enforce taut cap so rat feels the cloth's anchored weight at max extension
       const dNow = dist(s.rat.pos, s.cloth.tip);
       if (dNow > cap) {
         const u = { x: (s.rat.pos.x - s.cloth.tip.x) / dNow, z: (s.rat.pos.z - s.cloth.tip.z) / dNow };
@@ -321,14 +412,12 @@ export class Evening2Simulation {
         ).pos;
       }
 
-      // Face the cloth bite point so the rat braces & backs up pulling the strip taut
       const toTip = { x: s.cloth.tip.x - s.rat.pos.x, z: s.cloth.tip.z - s.rat.pos.z };
       if (Math.hypot(toTip.x, toTip.z) > 1e-4) {
         s.rat.heading = approachAngle(s.rat.heading, angleOf(toTip), SIM.ratTurnRate * 1.8 * dt);
       }
       s.taut = dist(s.rat.pos, s.cloth.tip) >= link + 0.05;
 
-      // Once backed far enough east, the cloth drapes cleanly over the ledge into a climbable ramp!
       if (s.cloth.tip.x >= EVENING2.clothDeployX) {
         s.cloth.deployed = true;
         s.cloth.held = false;
@@ -347,13 +436,81 @@ export class Evening2Simulation {
     // 4. Discovery & Companion state machine.
     this.stepCompanion(dt, level);
 
-    // 5. Prototype Pass 1 completion: both rats reach the same safe pocket (Bread Pocket).
-    if (s.companion.phase === 'following' && inBreadPocket(s.rat.pos) && inBreadPocket(s.companion.pos)) {
-      s.mode = 'rescued';
-      s.events.push({ type: 'rescued' });
+    // 5. Shared Kitchen Worker patrol, vision, chase, stomp & progressive broom sweep.
+    const companionVulnerable = s.companion.y === 0 && (s.companion.phase === 'rejoining' || s.companion.phase === 'escorting');
+    const targets: Vec2[] = companionVulnerable ? [s.rat.pos, s.companion.pos] : [s.rat.pos];
+    const aiHost = {
+      patrolTime: s.patrolTime,
+      worker: s.worker,
+      alert: s.alert,
+      suspicion: s.suspicion,
+      ratVisible: s.ratVisible,
+      detections: s.detections,
+      targets,
+      level,
+      emit: (e: WorkerAIEvent) => s.events.push(e),
+    };
+    stepWorkerAI(aiHost, dt);
+    s.patrolTime = aiHost.patrolTime;
+    s.worker = aiHost.worker;
+    s.suspicion = aiHost.suspicion;
+    s.ratVisible = aiHost.ratVisible;
+    s.detections = aiHost.detections;
+
+    // 6. Arrival home together across the exposed crossing.
+    if (
+      s.reunionCommitted &&
+      s.companion.phase === 'escorting' &&
+      pointInRect(s.rat.pos, EVENING2.playerHomeRect) &&
+      pointInRect(s.companion.pos, EVENING2.companionHomeRect)
+    ) {
+      s.mode = 'home';
+      s.events.push({ type: 'home' });
     }
 
     return s.events;
+  }
+
+  private restoreCheckpointAfterCaught() {
+    const s = this.state;
+    s.alert = createInitialAlertState();
+    s.patrolTime = 0;
+    s.worker = workerPoseAt(0);
+    s.suspicion = 0;
+    s.ratVisible = false;
+    s.rat.moving = false;
+    s.rat.sprinting = false;
+    s.rat.speed = 0;
+    s.rat.stamina = SPRINT.maxStamina;
+    s.rat.exhausted = false;
+    s.rat.staminaDelay = 0;
+    s.companion.moving = false;
+    s.companion.speed = 0;
+
+    if (s.reunionSnapshot) {
+      s.rat.pos = { x: s.reunionSnapshot.rat.pos.x, z: s.reunionSnapshot.rat.pos.z };
+      s.rat.heading = s.reunionSnapshot.rat.heading;
+      s.companion.pos = { x: s.reunionSnapshot.companion.pos.x, z: s.reunionSnapshot.companion.pos.z };
+      s.companion.heading = s.reunionSnapshot.companion.heading;
+      s.companion.y = 0;
+      s.companion.pitch = 0;
+      s.companion.phase = 'escorting';
+    } else if (s.cloth.deployed) {
+      s.rat.pos = { x: 11.4, z: 4.0 };
+      s.rat.heading = Math.PI;
+      if (s.companion.y === 0) {
+        s.companion.pos = { x: 10.2, z: 4.0 };
+        s.companion.heading = 0;
+        s.companion.phase = 'rejoining';
+      }
+    } else {
+      s.cloth.held = false;
+      s.taut = false;
+      s.rat.pos = { x: START.rat.x, z: START.rat.z };
+      s.rat.heading = START.rat.heading;
+    }
+
+    s.events.push({ type: 'detected' });
   }
 
   private stepCompanion(dt: number, level: Level) {
@@ -382,10 +539,17 @@ export class Evening2Simulation {
       c.phase = 'moving_to_east_drop';
     }
 
-    // As soon as the cloth drapes over the east ledge, trigger the predetermined climb-down
-    if (s.cloth.deployed && c.phase !== 'climbing_down' && c.phase !== 'following') {
-      c.phase = 'climbing_down';
-      c.climbProgress = 0;
+    // Once the cloth is deployed across the east ledge, pause at lip to place paws before descending
+    if (
+      s.cloth.deployed &&
+      c.phase !== 'placing_paws' &&
+      c.phase !== 'climbing_down' &&
+      c.phase !== 'rejoining' &&
+      c.phase !== 'escorting'
+    ) {
+      c.phase = 'placing_paws';
+      c.phaseTimer = 0;
+      s.events.push({ type: 'pawTouch' });
     }
 
     if (c.phase === 'waiting') {
@@ -393,31 +557,46 @@ export class Evening2Simulation {
       c.pitch = 0;
       c.moving = false;
     } else if (c.phase === 'approaching_west_drop') {
-      const target = { x: -5.75, z: 4.0 };
-      const reached = this.moveCompanionPoint(c, target, EVENING2.companionSpeed, dt);
+      const reached = this.moveCompanionPoint(c, { x: -5.75, z: 4.0 }, EVENING2.companionSpeed, dt);
       c.y = EVENING2.ledgeHeight;
       c.pitch = 0;
       if (reached) c.phase = 'at_west_drop';
     } else if (c.phase === 'at_west_drop') {
       c.y = EVENING2.ledgeHeight;
       c.heading = approachAngle(c.heading, Math.PI, 8 * dt);
-      c.pitch = -0.18; // peering anxiously down over the sheer drop toward the player
+      c.pitch = -0.18;
       c.moving = false;
     } else if (c.phase === 'moving_to_east_drop') {
-      const target = { x: -2.55, z: 4.0 };
-      const reached = this.moveCompanionPoint(c, target, EVENING2.companionSpeed, dt);
+      const reached = this.moveCompanionPoint(c, { x: -2.55, z: 4.0 }, EVENING2.companionSpeed, dt);
       c.y = EVENING2.ledgeHeight;
       c.pitch = 0;
       if (reached) c.phase = 'at_east_drop';
     } else if (c.phase === 'at_east_drop') {
       c.y = EVENING2.ledgeHeight;
       c.heading = approachAngle(c.heading, 0, 8 * dt);
-      c.pitch = -0.2; // peering down at the bunched cloth and player
+      c.pitch = -0.2;
       c.moving = false;
+    } else if (c.phase === 'placing_paws') {
+      c.phaseTimer += dt;
+      // Step right up to the east shelf lip so its front paws rest visibly on the upper cloth edge
+      const lipStop = { x: -2.26, z: 4.0 };
+      const dLip = dist(c.pos, lipStop);
+      if (dLip > 0.04) {
+        this.moveCompanionPoint(c, lipStop, EVENING2.companionSpeed * 0.7, dt);
+      } else {
+        c.moving = false;
+      }
+      c.y = EVENING2.ledgeHeight;
+      c.heading = approachAngle(c.heading, 0, 10 * dt);
+      c.pitch = -0.22;
+      if (c.phaseTimer >= EVENING2.pawTouchDuration) {
+        c.phase = 'climbing_down';
+        c.climbProgress = 0;
+      }
     } else if (c.phase === 'climbing_down') {
       c.climbProgress = Math.min(1, c.climbProgress + dt / EVENING2.climbDuration);
       const u = c.climbProgress;
-      const startX = -2.55;
+      const startX = -2.26;
       const endX = s.cloth.tip.x + 0.35;
       const nx = startX + (endX - startX) * u;
       const ny = clothSurfaceYAt(nx, s.cloth.tip.x);
@@ -425,52 +604,133 @@ export class Evening2Simulation {
       const slope = Math.atan2(nextY - ny, 0.15);
       c.pos = { x: nx, z: 4.0 };
       c.y = Math.max(0, ny);
-      c.heading = 0; // facing east down the cloth ramp
-      c.pitch = slope; // tilts smoothly nose-down along the cloth slope
+      c.heading = 0;
+      c.pitch = slope;
       c.moving = true;
       if (c.climbProgress >= 1 - 1e-6) {
         c.y = 0;
         c.pitch = 0;
-        c.phase = 'following';
+        c.phase = 'rejoining';
         s.events.push({ type: 'companionLanded' });
       }
-    } else if (c.phase === 'following') {
+    } else if (c.phase === 'rejoining') {
       c.y = 0;
       c.pitch = 0;
-      // Guide companion cleanly out through the Bread-side throat into Bread Pocket alongside the player
+      const playerInBread = inBreadPocket(s.rat.pos);
       const target: Vec2 =
         c.pos.x < 10.6
           ? { x: 11.4, z: 4.0 }
-          : pointInRect(s.rat.pos, POCKETS.bread.rects[0])
-            ? { x: Math.max(11.2, Math.min(14.8, s.rat.pos.x - 1.25)), z: Math.max(1.5, Math.min(8.5, s.rat.pos.z)) }
-            : { x: 11.8, z: 4.0 };
+          : playerInBread
+            ? clampToSafeBreadSpot({ x: s.rat.pos.x - 1.15, z: s.rat.pos.z })
+            : { x: 11.8, z: 4.6 };
 
       const dToTarget = dist(c.pos, target);
       if (dToTarget > 0.35) {
-        const dir = { x: (target.x - c.pos.x) / dToTarget, z: (target.z - c.pos.z) / dToTarget };
-        const stepLen = Math.min(dToTarget, EVENING2.companionSpeed * dt);
-        const moved = sweepBody(
-          { pos: c.pos, yaw: 0 },
-          RAT_SHAPE,
-          { x: dir.x * stepLen, z: dir.z * stepLen },
-          level.statics,
-        ).pos;
-        c.pos = resolvePenetration({ pos: moved, yaw: 0 }, RAT_SHAPE, level.statics).pos;
-        c.heading = approachAngle(c.heading, angleOf(dir), SIM.ratTurnRate * dt);
-        c.moving = true;
+        this.moveCompanionSwept(c, target, EVENING2.companionEscortSpeed, dt, level);
       } else {
-        // Turn gently to face the player once side-by-side in the safe pocket
         const toPlayer = { x: s.rat.pos.x - c.pos.x, z: s.rat.pos.z - c.pos.z };
         if (Math.hypot(toPlayer.x, toPlayer.z) > 1e-3) {
-          c.heading = approachAngle(c.heading, angleOf(toPlayer), 6 * dt);
+          c.heading = approachAngle(c.heading, angleOf(toPlayer), 7 * dt);
         }
         c.moving = false;
+      }
+
+      // Commit the reunion checkpoint once both rats meet inside Bread Pocket facing each other
+      if (playerInBread && inBreadPocket(c.pos) && dist(c.pos, s.rat.pos) <= 2.35) {
+        const snapRatPos = clampToSafeBreadSpot(s.rat.pos);
+        const snapCompPos = clampToSafeBreadSpot(
+          dist(c.pos, snapRatPos) <= 2.1
+            ? c.pos
+            : { x: snapRatPos.x - 1.15, z: snapRatPos.z },
+        );
+        const snapCompHeading =
+          dist(snapRatPos, snapCompPos) > 0.05
+            ? angleOf({ x: snapRatPos.x - snapCompPos.x, z: snapRatPos.z - snapCompPos.z })
+            : s.rat.heading;
+        s.reunionCommitted = true;
+        s.reunionSnapshot = {
+          rat: { pos: snapRatPos, heading: s.rat.heading },
+          companion: { pos: snapCompPos, heading: snapCompHeading },
+        };
+        c.phase = 'escorting';
+        s.events.push({ type: 'reunionCheckpoint' });
+      }
+    } else if (c.phase === 'escorting') {
+      c.y = 0;
+      c.pitch = 0;
+      const playerInCover = pointInCoverVolume(s.rat.pos);
+      const compInCover = pointInCoverVolume(c.pos);
+
+      if (playerInCover && compInCover) {
+        // Wait inside cover while the player watches the worker; walk along together inside either large pocket
+        let waitTarget: Vec2 | null = null;
+        if (pointInRect(s.rat.pos, EVENING2.playerHomeRect) && c.pos.x < -8.5) {
+          waitTarget = {
+            x: Math.max(ROOM.nestOpening.minX + 0.5, Math.min(ROOM.nestOpening.maxX - 0.5, s.rat.pos.x + 0.85)),
+            z: Math.max(NEST_DELIVERY.minZ + 0.4, Math.min(NEST_DELIVERY.maxZ + 0.4, s.rat.pos.z + 0.15)),
+          };
+        } else if (dist(c.pos, s.rat.pos) > 2.2) {
+          if (inNestPocket(s.rat.pos) && c.pos.x < -9.5) {
+            const nr = POCKETS.nest.rects[0];
+            const candidate = {
+              x: Math.max(nr.minX + 0.7, Math.min(nr.maxX - 0.7, s.rat.pos.x + 0.85)),
+              z: Math.max(nr.minZ + 0.7, Math.min(nr.maxZ - 0.9, s.rat.pos.z + 0.3)),
+            };
+            if (pointInCoverVolume(candidate)) waitTarget = candidate;
+          } else if (inBreadPocket(s.rat.pos) && c.pos.x > 9.5) {
+            const candidate = clampToSafeBreadSpot({ x: s.rat.pos.x - 1.15, z: s.rat.pos.z - 0.4 });
+            if (pointInCoverVolume(candidate)) waitTarget = candidate;
+          }
+        }
+
+        if (waitTarget && dist(c.pos, waitTarget) > 0.3) {
+          this.moveCompanionSwept(c, waitTarget, EVENING2.companionEscortSpeed, dt, level);
+        } else {
+          // Turn to face player when waiting beside them in cover
+          const toPlayer = { x: s.rat.pos.x - c.pos.x, z: s.rat.pos.z - c.pos.z };
+          if (Math.hypot(toPlayer.x, toPlayer.z) > 1e-3) {
+            c.heading = approachAngle(c.heading, angleOf(toPlayer), 6 * dt);
+          }
+          c.moving = false;
+        }
+      } else {
+        // Player committed to the exposed crossing (or companion still catching up into cover): follow closely!
+        const behind = {
+          x: s.rat.pos.x - Math.cos(s.rat.heading) * 1.1,
+          z: s.rat.pos.z - Math.sin(s.rat.heading) * 1.1,
+        };
+        const dFollow = dist(c.pos, behind);
+        if (dFollow > 0.32) {
+          const spd = s.rat.sprinting ? SIM.ratSpeed * SPRINT.emptyMultiplier * 1.02 : EVENING2.companionEscortSpeed;
+          this.moveCompanionSwept(c, behind, spd, dt, level);
+        } else {
+          const toPlayer = { x: s.rat.pos.x - c.pos.x, z: s.rat.pos.z - c.pos.z };
+          if (Math.hypot(toPlayer.x, toPlayer.z) > 1e-3) {
+            c.heading = approachAngle(c.heading, angleOf(toPlayer), 7 * dt);
+          }
+          c.moving = false;
+        }
       }
     }
 
     const travelled = dist(prev, c.pos);
     c.distance += travelled;
     c.speed = travelled / dt;
+  }
+
+  private moveCompanionSwept(c: CompanionState, target: Vec2, speed: number, dt: number, level: Level) {
+    const dToTarget = dist(c.pos, target);
+    const dir = { x: (target.x - c.pos.x) / dToTarget, z: (target.z - c.pos.z) / dToTarget };
+    const stepLen = Math.min(dToTarget, speed * dt);
+    const moved = sweepBody(
+      { pos: c.pos, yaw: 0 },
+      RAT_SHAPE,
+      { x: dir.x * stepLen, z: dir.z * stepLen },
+      level.statics,
+    ).pos;
+    c.pos = resolvePenetration({ pos: moved, yaw: 0 }, RAT_SHAPE, level.statics).pos;
+    c.heading = approachAngle(c.heading, angleOf(dir), SIM.ratTurnRate * dt);
+    c.moving = true;
   }
 
   private moveCompanionPoint(c: CompanionState, target: Vec2, speed: number, dt: number): boolean {
@@ -488,3 +748,5 @@ export class Evening2Simulation {
     return false;
   }
 }
+
+export { pointNearCoverVolume };
